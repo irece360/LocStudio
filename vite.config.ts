@@ -4,6 +4,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig({
+  base: '/LocStudio/', // <-- Coloque o nome do seu repo aqui
   plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
