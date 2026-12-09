@@ -1,5 +1,3 @@
-import mammoth from 'mammoth';
-
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /**
@@ -38,6 +36,8 @@ export async function extractTextFromFile(file: File): Promise<string> {
       throw new Error('O arquivo .docx não possui uma estrutura Word válida.');
     }
 
+    const mammothModule = await import('mammoth');
+    const mammoth = mammothModule.default ?? mammothModule;
     const result = await mammoth.extractRawText({ arrayBuffer: buffer });
     const cleaned = normalizeExtractedText(result.value || '');
     if (!cleaned) {
