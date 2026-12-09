@@ -18,7 +18,7 @@ app.use(express.json({ limit: '10mb' }));
 const getGeminiClient = () => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('Chave de API do Gemini não configurada (GEMINI_API_KEY). Verifique o painel Settings > Secrets.');
+    throw new Error('Chave de API do Gemini não configurada. Defina a variável de ambiente GEMINI_API_KEY.');
   }
 
   return new GoogleGenAI({

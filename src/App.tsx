@@ -349,29 +349,95 @@ export default function App() {
     try {
       setStatus('Gerando locução com IA...');
 
-      const response = await fetch('/api/generate-speech', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          text,
-          voiceName: selectedVoice.baseVoice,
-          nuancePrompt: selectedNuance.prompt,
-          tonePrompt: selectedTone.promptInstruction,
-          languageInstruction: selectedLanguage.instruction,
-        }),
-      });
+      let base64Audio: string | undefined;
+      const staticApiKey = import.meta.env.VITE_GEMINI_API_KEY?.trim();
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || `Erro HTTP ${response.status}`);
+      if (staticApiKey) {
+        const styleParts: string[] = [];
+        if (selectedLanguage.instruction) styleParts.push(selectedLanguage.instruction);
+        if (selectedNuance.prompt) styleParts.push(selectedNuance.prompt);
+        if (selectedTone.promptInstruction) styleParts.push(selectedTone.promptInstruction);
+        const styleDescription = styleParts.join('. ');
+
+        const partObj: { text: string; speechMetadata?: { style?: string } } = {
+          text: text.trim(),
+        };
+        if (styleDescription) {
+          partObj.speechMetadata = { style: styleDescription };
+        }
+
+        const geminiResponse = await fetch(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': staticApiKey,
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [partObj],
+                },
+              ],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {
+                      voiceName: selectedVoice.baseVoice || 'Puck',
+                    },
+                  },
+                },
+              },
+            }),
+          }
+        );
+
+        if (!geminiResponse.ok) {
+          const errorData = await geminiResponse.json().catch(() => ({}));
+          const apiMsg = errorData?.error?.message || `Erro HTTP ${geminiResponse.status}`;
+          const apiStatus = errorData?.error?.status ? ` (${errorData.error.status})` : '';
+          throw new Error(`${apiMsg}${apiStatus}`);
+        }
+
+        setStatus('Decodificando áudio da voz...');
+        const geminiData = await geminiResponse.json();
+        base64Audio = geminiData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      } else {
+        const response = await fetch('/api/generate-speech', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            text,
+            voiceName: selectedVoice.baseVoice,
+            nuancePrompt: selectedNuance.prompt,
+            tonePrompt: selectedTone.promptInstruction,
+            languageInstruction: selectedLanguage.instruction,
+          }),
+        });
+
+        if (!response.ok) {
+          const contentType = response.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || `Erro HTTP ${response.status}`);
+          }
+          if (response.status === 404 || response.status === 405) {
+            throw new Error(
+              'Servidor backend não encontrado e a variável VITE_GEMINI_API_KEY não foi configurada no build estático (GitHub Pages).'
+            );
+          }
+          throw new Error(`Erro HTTP ${response.status}`);
+        }
+
+        setStatus('Decodificando áudio da voz...');
+        const data = await response.json();
+        base64Audio = data.audioBase64;
       }
-
-      setStatus('Decodificando áudio da voz...');
-      const data = await response.json();
-      const base64Audio = data.audioBase64;
-      const mimeTypeFromApi = data.mimeType || 'audio/wav';
 
       if (!base64Audio) {
         throw new Error('A resposta do servidor não contém dados de áudio.');
