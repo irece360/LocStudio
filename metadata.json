@@ -1,0 +1,8 @@
+{
+  "name": "Studio TTS - Áudio Dinâmico com IA",
+  "description": "Vozes Avançadas com Inteligência Artificial para geração de áudio em Português do Brasil.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

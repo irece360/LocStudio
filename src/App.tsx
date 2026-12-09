@@ -1,0 +1,1151 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useRef, useEffect } from 'react';
+import { 
+  Volume2, 
+  Mic2, 
+  Settings2, 
+  Sparkles,
+  Loader2,
+  Trash2,
+  History,
+  Upload,
+  ClipboardPaste,
+  Eraser,
+  FileText,
+  X
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { AudioVisualizer } from './components/AudioVisualizer';
+import { extractTextFromFile } from './utils/documentParser';
+import { Language, LANGUAGES } from './data/languages';
+import { LanguageSelector } from './components/LanguageSelector';
+import { NuanceSticker, ToneSticker, VoiceGenderSticker } from './components/NuanceSticker';
+import aiVoiceoverBg from './assets/images/ai_voiceover_studio_1796775570382.jpg';
+
+// Types
+interface VoiceProfile {
+  id: string;
+  name: string;
+  gender: 'Masculino' | 'Feminino';
+  baseVoice: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+  description: string;
+}
+
+interface Nuance {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+interface ToneOption {
+  level: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+  promptInstruction: string;
+}
+
+const TONE_OPTIONS: ToneOption[] = [
+  {
+    level: 1,
+    label: 'Mais Sério',
+    shortLabel: '1 - Sério',
+    description: 'Tom grave, sóbrio, formal e pausado.',
+    promptInstruction: 'Ajuste a tonalidade da voz para um tom mais sério, sóbrio, formal e contido.'
+  },
+  {
+    level: 2,
+    label: 'Equilibrado',
+    shortLabel: '2 - Médio',
+    description: 'Tom de voz natural, equilibrado e padrão.',
+    promptInstruction: 'Mantenha a tonalidade da voz natural e equilibrada.'
+  },
+  {
+    level: 3,
+    label: 'Mais Animado',
+    shortLabel: '3 - Animado',
+    description: 'Tom vívido, vibrante, enérgico e com brilho.',
+    promptInstruction: 'Ajuste a tonalidade da voz para um tom mais animado, vibrante, enérgico e pra cima.'
+  }
+];
+
+interface GeneratedAudio {
+  id: string;
+  text: string;
+  voiceName: string;
+  nuanceLabel: string;
+  toneLabel?: string;
+  url: string;
+  type: string;
+  timestamp: number;
+}
+
+const VOICES: VoiceProfile[] = [
+  { id: 'ana', name: 'Ana', gender: 'Feminino', baseVoice: 'Kore', description: 'Voz clara e profissional' },
+  { id: 'julia', name: 'Júlia', gender: 'Feminino', baseVoice: 'Zephyr', description: 'Voz suave e acolhedora' },
+  { id: 'marina', name: 'Marina', gender: 'Feminino', baseVoice: 'Puck', description: 'Voz jovem e enérgica' },
+  { id: 'ricardo', name: 'Ricardo', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz profunda e autoritária' },
+  { id: 'gabriel', name: 'Gabriel', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz equilibrada e versátil' },
+  // Adding more variations to reach "dozens" or at least a good variety
+  { id: 'beatriz', name: 'Beatriz', gender: 'Feminino', baseVoice: 'Kore', description: 'Voz sofisticada' },
+  { id: 'carla', name: 'Carla', gender: 'Feminino', baseVoice: 'Zephyr', description: 'Voz calma' },
+  { id: 'daniela', name: 'Daniela', gender: 'Feminino', baseVoice: 'Puck', description: 'Voz dinâmica' },
+  { id: 'eduardo', name: 'Eduardo', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz séria' },
+  { id: 'fabio', name: 'Fábio', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz amigável' },
+  { id: 'helena', name: 'Helena', gender: 'Feminino', baseVoice: 'Kore', description: 'Voz expressiva' },
+  { id: 'isabela', name: 'Isabela', gender: 'Feminino', baseVoice: 'Zephyr', description: 'Voz doce' },
+  { id: 'lucas', name: 'Lucas', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz firme' },
+  { id: 'marcos', name: 'Marcos', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz natural' },
+  { id: 'paulo', name: 'Paulo', gender: 'Masculino', baseVoice: 'Puck', description: 'Voz vibrante' },
+  { id: 'renata', name: 'Renata', gender: 'Feminino', baseVoice: 'Kore', description: 'Voz clara' },
+  { id: 'sofia', name: 'Sofia', gender: 'Feminino', baseVoice: 'Zephyr', description: 'Voz gentil' },
+  { id: 'thiago', name: 'Thiago', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz marcante' },
+  { id: 'vitor', name: 'Vitor', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz amigável' },
+  { id: 'aline', name: 'Aline', gender: 'Feminino', baseVoice: 'Puck', description: 'Voz animada' },
+  { id: 'bruno', name: 'Bruno', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz robusta' },
+  { id: 'camila', name: 'Camila', gender: 'Feminino', baseVoice: 'Kore', description: 'Voz executiva' },
+  { id: 'diego', name: 'Diego', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz comunicativa' },
+  { id: 'elisa', name: 'Elisa', gender: 'Feminino', baseVoice: 'Zephyr', description: 'Voz serena' },
+  { id: 'fernando', name: 'Fernando', gender: 'Masculino', baseVoice: 'Fenrir', description: 'Voz grave' },
+  { id: 'giovana', name: 'Giovana', gender: 'Feminino', baseVoice: 'Puck', description: 'Voz expressiva' },
+  { id: 'hugo', name: 'Hugo', gender: 'Masculino', baseVoice: 'Charon', description: 'Voz tranquila' },
+];
+
+const NUANCES: Nuance[] = [
+  { id: 'neutral', label: 'Neutro', prompt: 'Fale de forma natural e equilibrada.' },
+  { id: 'animated', label: 'Animado', prompt: 'Fale no estilo de locução profissional para festas, baladas e eventos: voz extremamente animada, efervescente, vibrante, com ritmo dinâmico, tom festivo e contagiante.' },
+  { id: 'happy', label: 'Alegre', prompt: 'Fale de forma muito alegre, entusiasmada e vibrante.' },
+  { id: 'energetic', label: 'Alto Astral', prompt: 'Fale com muita energia, motivação e empolgação.' },
+  { id: 'excited', label: 'Empolgado', prompt: 'Fale de forma extremamente empolgada, rápida e contagiante, como se estivesse dando uma notícia maravilhosa.' },
+  { id: 'serious', label: 'Sério', prompt: 'Fale de forma séria, formal e profissional.' },
+  { id: 'calm', label: 'Calmo', prompt: 'Fale de forma calma, relaxada e tranquila.' },
+  { id: 'whisper', label: 'Sussurro', prompt: 'Fale quase sussurrando, de forma íntima e baixa.' },
+  { id: 'sad', label: 'Triste', prompt: 'Fale de forma triste, melancólica e com tom baixo.' },
+  { id: 'angry', label: 'Irritado', prompt: 'Fale com um tom de irritação e impaciência.' },
+];
+
+const writeString = (view: DataView, offset: number, string: string) => {
+  for (let i = 0; i < string.length; i++) {
+    view.setUint8(offset + i, string.charCodeAt(i));
+  }
+};
+
+const addWavHeader = (pcmData: Uint8Array, sampleRate: number = 24000): Blob => {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  
+  // RIFF identifier
+  writeString(view, 0, 'RIFF');
+  // file length
+  view.setUint32(4, 36 + pcmData.length, true);
+  // RIFF type
+  writeString(view, 8, 'WAVE');
+  // format chunk identifier
+  writeString(view, 12, 'fmt ');
+  // format chunk length
+  view.setUint32(16, 16, true);
+  // sample format (1 is PCM)
+  view.setUint16(20, 1, true);
+  // channel count (1 for mono)
+  view.setUint16(22, 1, true);
+  // sample rate
+  view.setUint32(24, sampleRate, true);
+  // byte rate (sample rate * block align)
+  view.setUint32(28, sampleRate * 2, true);
+  // block align (channel count * bytes per sample)
+  view.setUint16(32, 2, true);
+  // bits per sample
+  view.setUint16(34, 16, true);
+  // data chunk identifier
+  writeString(view, 36, 'data');
+  // data chunk length
+  view.setUint32(40, pcmData.length, true);
+
+  return new Blob([header, pcmData], { type: 'audio/wav' });
+};
+
+export default function App() {
+  const [text, setText] = useState('');
+  const [bgImageError, setBgImageError] = useState(false);
+  const [selectedLanguage, setSelectedLanguage] = useState<Language>(LANGUAGES[0]);
+  const [selectedVoice, setSelectedVoice] = useState<VoiceProfile>(VOICES[0]);
+  const [genderFilter, setGenderFilter] = useState<'Feminino' | 'Masculino'>('Feminino');
+  const [selectedNuance, setSelectedNuance] = useState<Nuance>(NUANCES[0]);
+  const [selectedTone, setSelectedTone] = useState<ToneOption>(TONE_OPTIONS[1]);
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [currentAudio, setCurrentAudio] = useState<GeneratedAudio | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
+  const [history, setHistory] = useState<GeneratedAudio[]>([]);
+  
+  const [status, setStatus] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
+
+  // Text box actions state & refs
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [textActionNotice, setTextActionNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
+  
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const playerSectionRef = useRef<HTMLElement | null>(null);
+  const shouldScrollToResultRef = useRef(false);
+
+  useEffect(() => {
+    if (!textActionNotice) return;
+    const timer = setTimeout(() => setTextActionNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [textActionNotice]);
+
+  useEffect(() => {
+    if (audioRef.current && currentAudio) {
+      console.log('Carregando novo áudio:', currentAudio.url);
+      audioRef.current.load();
+    }
+  }, [currentAudio]);
+
+  useEffect(() => {
+    if (!currentAudio || !shouldScrollToResultRef.current) return;
+    shouldScrollToResultRef.current = false;
+
+    const timer = setTimeout(() => {
+      playerSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+        inline: 'nearest',
+      });
+    }, 120);
+
+    return () => clearTimeout(timer);
+  }, [currentAudio]);
+
+  const handleClearText = () => {
+    setText('');
+    setUploadedFileName(null);
+    setTextActionNotice(null);
+    textareaRef.current?.focus();
+  };
+
+  const handlePasteText = async () => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        textareaRef.current?.focus();
+        setTextActionNotice({
+          type: 'info',
+          message: 'Use Ctrl+V (ou Cmd+V) na caixa de texto para colar.',
+        });
+        return;
+      }
+
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText || !clipText.trim()) {
+        setTextActionNotice({
+          type: 'info',
+          message: 'A área de transferência está vazia.',
+        });
+        return;
+      }
+
+      const el = textareaRef.current;
+      if (el) {
+        const start = el.selectionStart ?? text.length;
+        const end = el.selectionEnd ?? text.length;
+        const nextText = text.slice(0, start) + clipText + text.slice(end);
+        setText(nextText);
+        requestAnimationFrame(() => {
+          el.focus();
+          const newCursor = start + clipText.length;
+          el.setSelectionRange(newCursor, newCursor);
+        });
+      } else {
+        setText((prev) => (prev ? `${prev}\n${clipText}` : clipText));
+      }
+
+      setTextActionNotice({
+        type: 'success',
+        message: 'Texto colado da área de transferência.',
+      });
+    } catch {
+      textareaRef.current?.focus();
+      setTextActionNotice({
+        type: 'info',
+        message: 'Permissão negada pelo navegador. Pressione Ctrl+V (ou Cmd+V) para colar.',
+      });
+    }
+  };
+
+  const processUploadedFile = async (file: File) => {
+    setIsUploadingFile(true);
+    setTextActionNotice(null);
+    try {
+      const extracted = await extractTextFromFile(file);
+      setText(extracted);
+      setUploadedFileName(file.name);
+      setTextActionNotice({
+        type: 'success',
+        message: `Arquivo "${file.name}" importado com sucesso (${extracted.length} caracteres).`,
+      });
+      textareaRef.current?.focus();
+    } catch (err: any) {
+      setTextActionNotice({
+        type: 'error',
+        message: err?.message || 'Não foi possível ler o arquivo selecionado.',
+      });
+    } finally {
+      setIsUploadingFile(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processUploadedFile(file);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processUploadedFile(file);
+    }
+  };
+
+  const generateAudio = async () => {
+    if (!text.trim()) return;
+
+    setIsGenerating(true);
+    setStatus('Iniciando geração vocal...');
+    setErrorMsg(null);
+    setIsQuotaExceeded(false);
+    try {
+      setStatus('Gerando locução com IA...');
+
+      const response = await fetch('/api/generate-speech', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          text,
+          voiceName: selectedVoice.baseVoice,
+          nuancePrompt: selectedNuance.prompt,
+          tonePrompt: selectedTone.promptInstruction,
+          languageInstruction: selectedLanguage.instruction,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error || `Erro HTTP ${response.status}`);
+      }
+
+      setStatus('Decodificando áudio da voz...');
+      const data = await response.json();
+      const base64Audio = data.audioBase64;
+      const mimeTypeFromApi = data.mimeType || 'audio/wav';
+
+      if (!base64Audio) {
+        throw new Error('A resposta do servidor não contém dados de áudio.');
+      }
+
+      const cleanBase64 = base64Audio.replace(/\s/g, '');
+      const binaryString = atob(cleanBase64);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+
+      // Check if WAV header (RIFF) already present
+      const isRiffHeader = bytes.length >= 4 &&
+        bytes[0] === 0x52 && // 'R'
+        bytes[1] === 0x49 && // 'I'
+        bytes[2] === 0x46 && // 'F'
+        bytes[3] === 0x46;   // 'F'
+
+      let rawVoiceBlob: Blob;
+      if (isRiffHeader) {
+        rawVoiceBlob = new Blob([bytes], { type: 'audio/wav' });
+      } else {
+        rawVoiceBlob = addWavHeader(bytes, 24000);
+      }
+
+      if (rawVoiceBlob.size < 100) {
+        throw new Error('O áudio retornado parece estar vazio ou corrompido.');
+      }
+
+      const audioUrl = URL.createObjectURL(rawVoiceBlob);
+
+      const newAudio: GeneratedAudio = {
+        id: Math.random().toString(36).substring(2, 11),
+        text: text,
+        voiceName: selectedVoice.name,
+        nuanceLabel: selectedNuance.label,
+        toneLabel: selectedTone.label,
+        url: audioUrl,
+        type: 'audio/wav',
+        timestamp: Date.now(),
+      };
+
+      shouldScrollToResultRef.current = true;
+      setCurrentAudio(newAudio);
+      setHistory(prev => [newAudio, ...prev]);
+      setIsPlaying(false);
+      setStatus('Pronto!');
+    } catch (error: any) {
+      console.error('Erro ao gerar áudio:', error);
+      let errorMessage = 'Erro desconhecido';
+
+      if (error instanceof Error) {
+        errorMessage = error.message;
+      } else if (typeof error === 'object' && error !== null) {
+        errorMessage = JSON.stringify(error);
+      } else {
+        errorMessage = String(error);
+      }
+
+      setStatus('Erro na geração');
+
+      if (errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('429')) {
+        setIsQuotaExceeded(true);
+        setErrorMsg('Limite de cota excedido (Quota Exceeded). O Gemini API gratuito possui limites de requisições por minuto. Por favor, aguarde de 1 a 2 minutos antes de tentar novamente.');
+      } else {
+        setErrorMsg(`Ocorreu um erro ao gerar o áudio: ${errorMessage}`);
+      }
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const togglePlay = () => {
+    if (audioRef.current) {
+      if (isPlaying) {
+        audioRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        audioRef.current.play().then(() => {
+          setIsPlaying(true);
+        }).catch(error => {
+          console.error("Playback failed:", error);
+          setIsPlaying(false);
+        });
+      }
+    }
+  };
+
+  const downloadAudio = () => {
+    if (currentAudio) {
+      const link = document.createElement('a');
+      link.href = currentAudio.url;
+      const ext = currentAudio.type?.includes('wav') ? 'wav' : 'mp3';
+      link.download = `studio-tts-${currentAudio.id}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
+
+  const handleShare = async () => {
+    if (!currentAudio) return;
+    const shareText = `Ouça o áudio gerado com "${currentAudio.voiceName}" (${currentAudio.nuanceLabel}):\n"${currentAudio.text.slice(0, 100)}..."`;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'LocStudio AI',
+          text: shareText,
+          url: window.location.href,
+        });
+        return;
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(`${window.location.href}\n\n${shareText}`);
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2500);
+    } catch (clipboardErr) {
+      console.error('Clipboard copy failed:', clipboardErr);
+    }
+  };
+
+  const clearHistory = () => {
+    history.forEach(item => URL.revokeObjectURL(item.url));
+    setHistory([]);
+    setCurrentAudio(null);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#1A1A1A] font-sans selection:bg-indigo-100 relative">
+      {/* Semi-transparent subtle studio acoustic texture on the white background */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 opacity-[0.07] overflow-hidden"
+      >
+        <svg className="w-full h-full" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern
+              id="locstudio-bg-texture"
+              width="32"
+              height="32"
+              patternUnits="userSpaceOnUse"
+            >
+              <circle cx="4" cy="4" r="1.2" fill="#312e81" />
+              <circle cx="20" cy="20" r="1.2" fill="#312e81" />
+              <path
+                d="M0 16 H32 M16 0 V32"
+                stroke="#4338ca"
+                strokeWidth="0.5"
+                strokeOpacity="0.35"
+              />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#locstudio-bg-texture)" />
+        </svg>
+      </div>
+
+      {/* Header with Top Bar (Brand + Icon-only Social Media) and AI Voiceover Subtitle Backdrop */}
+      <header className="relative z-10 text-white">
+        {/* Top Bar */}
+        <div className="bg-slate-950 border-b border-white/10 relative z-20">
+          <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="bg-indigo-600 p-2 rounded-xl shadow-lg shadow-indigo-500/25 shrink-0">
+                <Mic2 className="text-white w-5 h-5" />
+              </div>
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+                LocStudio AI
+              </h1>
+            </div>
+
+            <nav aria-label="Redes sociais" className="flex items-center gap-1.5 shrink-0">
+              <a
+                href="https://www.instagram.com/audiostudio"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Instagram"
+                title="Instagram @audiostudio"
+                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+              >
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+                  <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                  <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+                </svg>
+              </a>
+              <a
+                href="https://www.tiktok.com/@audiostudio"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="TikTok"
+                title="TikTok @audiostudio"
+                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+              >
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-current" aria-hidden="true">
+                  <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z" />
+                </svg>
+              </a>
+              <a
+                href="https://www.youtube.com/@audiostudio"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="YouTube"
+                title="YouTube @audiostudio"
+                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+              >
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
+                  <path d="m10 15 5-3-5-3v6Z" />
+                </svg>
+              </a>
+            </nav>
+          </div>
+        </div>
+
+        {/* Subtitle area with AI voiceover studio image backdrop */}
+        <div className="relative bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 pt-12 pb-28 sm:pt-14 sm:pb-32 px-6 overflow-hidden border-b border-indigo-900/50">
+          {!bgImageError && (
+            <img
+              src={aiVoiceoverBg}
+              alt="Inteligência artificial realizando locução em estúdio de gravação"
+              referrerPolicy="no-referrer"
+              onError={() => setBgImageError(true)}
+              className="absolute inset-0 w-full h-full object-cover object-[70%_28%]"
+            />
+          )}
+          <div
+            className="absolute inset-0 bg-gradient-to-r from-slate-950/85 via-slate-950/60 to-slate-950/45 pointer-events-none"
+            aria-hidden="true"
+          />
+          <div
+            className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-slate-950/70 pointer-events-none"
+            aria-hidden="true"
+          />
+
+          <div className="max-w-5xl mx-auto relative z-10 text-center">
+            <p className="text-white text-lg sm:text-xl md:text-2xl max-w-2xl mx-auto font-semibold tracking-tight leading-snug drop-shadow-md [text-wrap:balance]">
+              Locuções Avançadas com Inteligência Artificial
+            </p>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Central Container overlapping the background */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-6 -mt-16 sm:-mt-20 relative z-20 grid grid-cols-1 lg:grid-cols-3 lg:items-start gap-8 pb-16">
+        {/* Input Section */}
+        <div className="lg:col-span-2 space-y-6">
+          <section className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+            <div className="p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2 text-gray-700 font-semibold">
+                  <Sparkles size={18} className="text-indigo-500 shrink-0" />
+                  <h2>Texto para Transcrição</h2>
+                </div>
+
+                {/* Textbox Quick Actions: Upload TXT/DOC, Paste, Clear */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".txt,.doc,.docx,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploadingFile || isGenerating}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 rounded-lg transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                    title="Importar texto de arquivo .txt, .doc ou .docx"
+                  >
+                    {isUploadingFile ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Upload size={14} />
+                    )}
+                    <span>{isUploadingFile ? 'Lendo...' : 'Upload TXT/DOC'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePasteText}
+                    disabled={isGenerating}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200/80 border border-gray-200 rounded-lg transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                    title="Colar texto da área de transferência"
+                  >
+                    <ClipboardPaste size={14} />
+                    <span>Colar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClearText}
+                    disabled={!text || isGenerating}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title="Apagar todo o texto"
+                  >
+                    <Eraser size={14} />
+                    <span>Apagar</span>
+                  </button>
+                </div>
+              </div>
+
+              {errorMsg && (
+                <motion.div 
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  className={`mb-4 p-4 rounded-xl border flex flex-col gap-2 ${
+                    isQuotaExceeded 
+                      ? 'bg-amber-50 border-amber-200 text-amber-800' 
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div className={isQuotaExceeded ? 'text-amber-500' : 'text-red-500'}>
+                      <Settings2 size={20} />
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-sm font-bold">{isQuotaExceeded ? 'Limite de Uso Atingido' : 'Erro na Geração'}</p>
+                      <p className="text-xs mt-1 leading-relaxed">{errorMsg}</p>
+                    </div>
+                    <button 
+                      onClick={() => setErrorMsg(null)}
+                      className="text-gray-400 hover:text-gray-600 transition-colors"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  {isQuotaExceeded && (
+                    <div className="mt-2 text-[10px] opacity-70 italic">
+                      Dica: Para evitar este erro, tente textos mais curtos ou aguarde mais tempo entre as gerações.
+                    </div>
+                  )}
+                </motion.div>
+              )}
+
+              <AnimatePresence>
+                {textActionNotice && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    className={`mb-3 px-3 py-2 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                      textActionNotice.type === 'error'
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : textActionNotice.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    }`}
+                  >
+                    <span>{textActionNotice.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTextActionNotice(null)}
+                      className="opacity-60 hover:opacity-100 shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <div
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className="relative"
+              >
+                <textarea
+                  ref={textareaRef}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Digite, cole ou arraste um arquivo .txt, .doc ou .docx aqui..."
+                  className={`w-full h-64 lg:h-72 p-4 bg-gray-50 border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all resize-none text-lg leading-relaxed outline-none ${
+                    isDraggingFile
+                      ? 'border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-300'
+                      : 'border-gray-200'
+                  }`}
+                />
+                {isDraggingFile && (
+                  <div className="absolute inset-0 bg-indigo-600/10 border-2 border-dashed border-indigo-500 rounded-xl flex flex-col items-center justify-center pointer-events-none backdrop-blur-[1px]">
+                    <Upload size={28} className="text-indigo-600 mb-1.5" />
+                    <span className="text-sm font-bold text-indigo-700">Solte o arquivo .txt, .doc ou .docx aqui</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap justify-between items-center gap-3">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="text-xs text-gray-400 font-medium">
+                    {text.length} caracteres
+                  </span>
+                  {uploadedFileName && (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-lg border border-indigo-200/80">
+                      <FileText size={12} />
+                      <span className="max-w-[160px] truncate">{uploadedFileName}</span>
+                      <button
+                        type="button"
+                        onClick={() => setUploadedFileName(null)}
+                        className="text-indigo-400 hover:text-indigo-700"
+                        title="Remover indicador do arquivo"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={generateAudio}
+                  disabled={isGenerating || !text.trim()}
+                  className={`hidden md:flex items-center gap-2 px-8 py-3 rounded-xl font-bold transition-all shadow-lg cursor-pointer ${
+                    isGenerating || !text.trim()
+                      ? 'bg-gray-200 text-gray-400 cursor-not-allowed shadow-none'
+                      : 'bg-indigo-600 text-white hover:bg-indigo-700 hover:shadow-indigo-200 active:scale-95'
+                  }`}
+                >
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="animate-spin" size={20} />
+                      {status || 'Gerando...'}
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 size={20} />
+                      Gerar Áudio
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Player Section */}
+          <AnimatePresence>
+            {currentAudio && (
+              <motion.section
+                ref={playerSectionRef}
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="bg-indigo-950 text-white rounded-2xl p-4 sm:p-5 shadow-2xl shadow-indigo-950/40 border border-indigo-800/50"
+              >
+                {/* Real-time Audio Waves Visualizer around the Player Button */}
+                <AudioVisualizer
+                  audioRef={audioRef}
+                  isPlaying={isPlaying}
+                  onTogglePlay={togglePlay}
+                  onDownload={downloadAudio}
+                  onShare={handleShare}
+                  copiedShare={copiedShare}
+                  audioUrl={currentAudio.url}
+                  voiceName={currentAudio.voiceName}
+                  nuanceLabel={currentAudio.nuanceLabel}
+                  toneLabel={currentAudio.toneLabel}
+                />
+
+                <audio
+                  key={currentAudio.id}
+                  ref={audioRef}
+                  preload="auto"
+                  onEnded={() => setIsPlaying(false)}
+                  onCanPlayThrough={() => console.log('Áudio pronto para reprodução')}
+                  onError={(e) => {
+                    const audio = e.target as HTMLAudioElement;
+                    const error = audio.error;
+                    console.error('Audio error details:', {
+                      message: error?.message,
+                      code: error?.code,
+                      src: audio.currentSrc || audio.src,
+                      readyState: audio.readyState
+                    });
+                    setIsPlaying(false);
+                  }}
+                  className="hidden"
+                >
+                  <source src={currentAudio.url} type={currentAudio.type} />
+                </audio>
+              </motion.section>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Sidebar Controls */}
+        <div className="space-y-5 lg:sticky lg:top-6 lg:self-start">
+          <section className="bg-white rounded-2xl shadow-sm border border-gray-200 p-5">
+            <div className="space-y-4">
+              <LanguageSelector
+                selectedLanguage={selectedLanguage}
+                onSelectLanguage={setSelectedLanguage}
+              />
+
+              <div>
+                <div className="flex items-center justify-between gap-1.5 mb-2.5">
+                  <label className="text-sm font-bold text-gray-800 whitespace-nowrap">Vozes</label>
+                  <div className="flex items-center gap-1 bg-gray-100 p-0.5 rounded-xl border border-gray-200/60 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGenderFilter('Feminino');
+                        if (selectedVoice.gender !== 'Feminino') {
+                          setSelectedVoice(VOICES.find(v => v.gender === 'Feminino') || VOICES[0]);
+                        }
+                      }}
+                      className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        genderFilter === 'Feminino'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-gray-600 hover:text-gray-900 hover:bg-white/80'
+                      }`}
+                    >
+                      <VoiceGenderSticker gender="Feminino" isSelected={genderFilter === 'Feminino'} size="sm" />
+                      <span>Femininas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGenderFilter('Masculino');
+                        if (selectedVoice.gender !== 'Masculino') {
+                          setSelectedVoice(VOICES.find(v => v.gender === 'Masculino') || VOICES[0]);
+                        }
+                      }}
+                      className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        genderFilter === 'Masculino'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-gray-600 hover:text-gray-900 hover:bg-white/80'
+                      }`}
+                    >
+                      <VoiceGenderSticker gender="Masculino" isSelected={genderFilter === 'Masculino'} size="sm" />
+                      <span>Masculinas</span>
+                    </button>
+                  </div>
+                </div>
+                <select
+                  value={selectedVoice.id}
+                  onChange={(e) => setSelectedVoice(VOICES.find(v => v.id === e.target.value) || VOICES[0])}
+                  className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-medium text-sm"
+                >
+                  {genderFilter === 'Feminino' && (
+                    <optgroup label="👩 Vozes Femininas">
+                      {VOICES.filter(v => v.gender === 'Feminino').map(voice => (
+                        <option key={voice.id} value={voice.id}>
+                          {voice.name} ({voice.description})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {genderFilter === 'Masculino' && (
+                    <optgroup label="👨 Vozes Masculinas">
+                      {VOICES.filter(v => v.gender === 'Masculino').map(voice => (
+                        <option key={voice.id} value={voice.id}>
+                          {voice.name} ({voice.description})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <p className="mt-1.5 text-xs text-gray-400 italic">{selectedVoice.description}</p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-sm font-bold text-gray-800 whitespace-nowrap truncate">
+                    Tonalidade
+                  </label>
+                  <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100 shrink-0 whitespace-nowrap">
+                    {selectedTone.label}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-gray-100 rounded-xl">
+                  {TONE_OPTIONS.map(tone => {
+                    const isSelected = selectedTone.level === tone.level;
+                    return (
+                      <button
+                        key={tone.level}
+                        type="button"
+                        onClick={() => setSelectedTone(tone)}
+                        className={`py-2.5 px-1 text-xs font-bold rounded-lg transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white shadow-md'
+                            : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200/60'
+                        }`}
+                      >
+                        <ToneSticker level={tone.level} isSelected={isSelected} />
+                        <span className="text-[9px] uppercase tracking-wider opacity-80 whitespace-nowrap mt-0.5">Nível {tone.level}</span>
+                        <span className="whitespace-nowrap">{tone.shortLabel.split(' - ')[1]}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-xs text-gray-400 italic">
+                  {selectedTone.description}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-sm font-bold text-gray-800 mb-2 whitespace-nowrap">Nuance / Emoção</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {NUANCES.map(nuance => {
+                    const isSelected = selectedNuance.id === nuance.id;
+                    return (
+                      <button
+                        key={nuance.id}
+                        type="button"
+                        onClick={() => setSelectedNuance(nuance)}
+                        title={nuance.label}
+                        className={`flex flex-col items-center justify-center gap-1 px-1 py-2 text-center rounded-xl border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-800 shadow-sm'
+                            : 'bg-white border-gray-200/80 text-gray-600 hover:border-gray-300 hover:bg-gray-50'
+                        }`}
+                      >
+                        <NuanceSticker id={nuance.id} isSelected={isSelected} size="sm" />
+                        <span className="text-[10px] font-bold leading-tight">
+                          {nuance.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* History */}
+          <section className="bg-white rounded-2xl shadow-sm border border-gray-200 p-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2 text-gray-700 font-semibold min-w-0">
+                <History size={18} className="text-indigo-500 shrink-0" />
+                <h2 className="text-sm sm:text-base font-bold text-gray-900 tracking-tight whitespace-nowrap truncate">Histórico</h2>
+              </div>
+              <button
+                type="button"
+                onClick={clearHistory}
+                disabled={history.length === 0}
+                className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Limpar Histórico"
+              >
+                <Trash2 size={12} />
+                <span>Limpar Histórico</span>
+              </button>
+            </div>
+            <div className="space-y-3 max-h-60 overflow-y-auto pr-2 custom-scrollbar">
+              {history.length === 0 ? (
+                <p className="text-center py-8 text-gray-400 text-sm italic">Nenhum áudio gerado ainda.</p>
+              ) : (
+                history.map((item) => (
+                  <div 
+                    key={item.id}
+                    onClick={() => {
+                      setCurrentAudio(item);
+                      setIsPlaying(false);
+                    }}
+                    className={`p-3 rounded-xl border cursor-pointer transition-all hover:shadow-md ${
+                      currentAudio?.id === item.id ? 'bg-indigo-50 border-indigo-100' : 'bg-gray-50 border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-indigo-600">{item.voiceName}</span>
+                        <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-medium">{item.nuanceLabel}</span>
+                        {item.toneLabel && (
+                          <span className="text-[10px] bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded font-medium">{item.toneLabel}</span>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-gray-400">{new Date(item.timestamp).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="text-xs text-gray-600 line-clamp-2 leading-tight">{item.text}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      </main>
+
+      {/* Footer */}
+      <footer className="relative z-10 bg-slate-950 text-slate-300 border-t border-slate-800/80 pt-6 pb-24 md:py-6 px-6">
+        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm">
+          <p className="font-medium text-slate-200 text-center sm:text-left">
+            LocStudio AI 2026 - 2027 - Bem Vindo ao Futuro da Locução!
+          </p>
+          <div className="flex items-center gap-1.5 text-slate-400">
+            <a
+              href="https://www.instagram.com/audiostudio"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Instagram"
+              title="Instagram @audiostudio"
+              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+              </svg>
+            </a>
+            <a
+              href="https://www.tiktok.com/@audiostudio"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="TikTok"
+              title="TikTok @audiostudio"
+              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
+                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z" />
+              </svg>
+            </a>
+            <a
+              href="https://www.youtube.com/@audiostudio"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="YouTube"
+              title="YouTube @audiostudio"
+              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
+                <path d="m10 15 5-3-5-3v6Z" />
+              </svg>
+            </a>
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile-only Fixed Floating Generate Audio Button */}
+      <div className="md:hidden fixed inset-x-0 bottom-4 z-[100] px-4 pointer-events-none">
+        <div className="max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={generateAudio}
+            disabled={isGenerating || !text.trim()}
+            className={`pointer-events-auto w-full flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-bold text-base transition-all cursor-pointer ${
+              isGenerating || !text.trim()
+                ? 'bg-slate-200/95 backdrop-blur-md text-slate-500 border border-slate-300 shadow-lg shadow-slate-900/15 cursor-not-allowed'
+                : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-xl shadow-indigo-950/35 ring-2 ring-white/80 active:scale-95'
+            }`}
+          >
+            {isGenerating ? (
+              <>
+                <Loader2 className="animate-spin" size={20} />
+                {status || 'Gerando...'}
+              </>
+            ) : (
+              <>
+                <Volume2 size={20} />
+                Gerar Áudio
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <style>{`
+        .custom-scrollbar::-webkit-scrollbar {
+          width: 4px;
+          height: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+          background: #E5E7EB;
+          border-radius: 10px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+          background: #D1D5DB;
+        }
+      `}</style>
+    </div>
+  );
+}
