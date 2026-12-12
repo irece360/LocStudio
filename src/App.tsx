@@ -171,6 +171,7 @@ const addWavHeader = (pcmData: Uint8Array, sampleRate: number = 24000): Blob => 
 export default function App() {
   const [text, setText] = useState('');
   const [bgImageError, setBgImageError] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState<Language>(LANGUAGES[0]);
   const [selectedVoice, setSelectedVoice] = useState<VoiceProfile>(VOICES[0]);
   const [genderFilter, setGenderFilter] = useState<'Feminino' | 'Masculino'>('Feminino');
@@ -201,6 +202,15 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playerSectionRef = useRef<HTMLElement | null>(null);
   const shouldScrollToResultRef = useRef(false);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileMenuOpen]);
 
   useEffect(() => {
     if (!textActionNotice) return;
@@ -625,66 +635,45 @@ export default function App() {
         </svg>
       </div>
 
-      {/* Header with Top Bar (Brand + Icon-only Social Media) and AI Voiceover Subtitle Backdrop */}
+      {/* Header with Top Bar (Brand + Mobile Menu Trigger) and AI Voiceover Subtitle Backdrop */}
       <header className="relative z-10 w-full text-white">
         {/* Top Bar */}
         <div className="bg-slate-950 border-b border-white/10 relative z-20">
-          <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 shrink-0">
-              <div className="bg-indigo-600 p-2 rounded-xl shadow-lg shadow-indigo-500/25 shrink-0">
-                <Mic2 className="text-white w-5 h-5" />
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2.5 md:py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 md:gap-3 shrink-0">
+              <div className="bg-indigo-600 p-1.5 md:p-2 rounded-xl shadow-lg shadow-indigo-500/25 shrink-0">
+                <Mic2 className="text-white w-4 h-4 md:w-5 md:h-5" />
               </div>
-              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              <h1 className="text-base sm:text-lg md:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
                 LocStudio AI
               </h1>
             </div>
 
-            <nav aria-label="Redes sociais" className="flex items-center gap-1.5 shrink-0">
-              <a
-                href="https://www.instagram.com/audiostudio"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Instagram"
-                title="Instagram @audiostudio"
-                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(true)}
+              aria-label="Abrir menu"
+              aria-expanded={isMobileMenuOpen}
+              className="md:hidden flex items-center justify-center p-1.5 text-slate-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer shrink-0"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="w-6 h-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                aria-hidden="true"
               >
-                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
-                  <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-                  <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
-                </svg>
-              </a>
-              <a
-                href="https://www.tiktok.com/@audiostudio"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="TikTok"
-                title="TikTok @audiostudio"
-                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
-              >
-                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-current" aria-hidden="true">
-                  <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z" />
-                </svg>
-              </a>
-              <a
-                href="https://www.youtube.com/@audiostudio"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="YouTube"
-                title="YouTube @audiostudio"
-                className="flex items-center justify-center p-2.5 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
-              >
-                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
-                  <path d="m10 15 5-3-5-3v6Z" />
-                </svg>
-              </a>
-            </nav>
+                <line x1="4" y1="8.5" x2="20" y2="8.5" />
+                <line x1="4" y1="15.5" x2="20" y2="15.5" />
+              </svg>
+            </button>
           </div>
         </div>
 
         {/* Subtitle area with AI voiceover studio image backdrop */}
-        <div className="relative w-full bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 pt-12 pb-28 sm:pt-14 sm:pb-32 px-6 overflow-hidden border-b border-indigo-900/50">
+        <div className="relative w-full bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 pt-8 pb-24 md:pt-14 md:pb-32 px-6 overflow-hidden border-b border-indigo-900/50">
           {!bgImageError && (
             <img
               src={aiVoiceoverBg}
@@ -1161,53 +1150,108 @@ export default function App() {
 
       {/* Footer */}
       <footer className="relative z-10 bg-slate-950 text-slate-300 border-t border-slate-800/80 pt-6 pb-24 md:py-6 px-6">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm">
-          <p className="font-medium text-slate-200 text-center sm:text-left">
+        <div className="max-w-5xl mx-auto flex items-center justify-center text-xs sm:text-sm">
+          <p className="font-medium text-slate-200 text-center">
             LocStudio AI 2026 - 2027 - Bem Vindo ao Futuro da Locução!
           </p>
-          <div className="flex items-center gap-1.5 text-slate-400">
-            <a
-              href="https://www.instagram.com/audiostudio"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Instagram"
-              title="Instagram @audiostudio"
-              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
-                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-                <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
-              </svg>
-            </a>
-            <a
-              href="https://www.tiktok.com/@audiostudio"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="TikTok"
-              title="TikTok @audiostudio"
-              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current" aria-hidden="true">
-                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z" />
-              </svg>
-            </a>
-            <a
-              href="https://www.youtube.com/@audiostudio"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="YouTube"
-              title="YouTube @audiostudio"
-              className="p-2 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-            >
-              <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
-                <path d="m10 15 5-3-5-3v6Z" />
-              </svg>
-            </a>
-          </div>
         </div>
       </footer>
+
+      {/* Mobile-only Left-to-Right Slide-In Drawer Menu */}
+      <AnimatePresence>
+        {isMobileMenuOpen && (
+          <div className="md:hidden fixed inset-0 z-[120] flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+              aria-hidden="true"
+            />
+            <motion.aside
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+              aria-label="Menu do aplicativo"
+              className="relative z-10 w-72 max-w-[82vw] h-full bg-white text-slate-900 shadow-2xl border-r border-slate-200 flex flex-col justify-between p-5"
+            >
+              <div className="space-y-6">
+                <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                  <div className="flex items-center gap-2.5">
+                    <div className="bg-indigo-600 p-1.5 rounded-xl shadow-md shadow-indigo-500/20">
+                      <Mic2 className="text-white w-4 h-4" />
+                    </div>
+                    <span className="text-base font-bold tracking-tight text-slate-900">
+                      LocStudio AI
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    aria-label="Fechar menu"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+
+                <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Versão do aplicativo
+                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-base font-bold text-slate-900">
+                      Versão Básica
+                    </p>
+                    <span className="px-2 py-0.5 text-[11px] font-bold bg-indigo-100 text-indigo-700 rounded-full">
+                      Ativa
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed pt-1">
+                    Você está utilizando a edição gratuita com os recursos essenciais de locução.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-700 text-white p-4 shadow-lg shadow-indigo-600/20 space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-100">
+                      <Sparkles size={14} />
+                      <span>LocStudio AI Premium</span>
+                    </div>
+                    <p className="text-xs text-indigo-100/90 leading-relaxed">
+                      Desbloqueie recursos avançados e experiência completa no aplicativo oficial.
+                    </p>
+                  </div>
+
+                  <a
+                    href="https://play.google.com/store"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-white text-slate-900 hover:bg-indigo-50 font-bold text-xs shadow-md transition-all active:scale-95"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" aria-hidden="true">
+                      <path fill="#00D2FF" d="M3.6 2.3c-.4.4-.6 1-.6 1.8v15.8c0 .8.2 1.4.6 1.8l.1.1 8.8-8.8v-.2L3.7 2.2l-.1.1z" />
+                      <path fill="#00F076" d="M15.4 14.9l-2.9-2.9v-.2l2.9-2.9.1.1 3.5 2c1 .6 1 1.5 0 2l-3.5 2-.1-.1z" />
+                      <path fill="#FF3A44" d="M15.5 14.8L12.5 12 3.6 20.9c.3.3.9.4 1.6 0l10.3-6.1z" />
+                      <path fill="#FFC900" d="M15.5 9.2L5.2 3.1c-.7-.4-1.3-.3-1.6 0L12.5 12l3-2.8z" />
+                    </svg>
+                    <span>Adquirir Premium na PlayStore</span>
+                  </a>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 text-center">
+                <p className="text-[11px] font-medium text-slate-400">
+                  LocStudio AI 2026 - 2027
+                </p>
+              </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* Mobile-only Fixed Floating Generate Audio Button */}
       <div className="md:hidden fixed inset-x-0 bottom-4 z-[100] px-4 pointer-events-none">
