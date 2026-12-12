@@ -626,7 +626,7 @@ export default function App() {
       </div>
 
       {/* Header with Top Bar (Brand + Icon-only Social Media) and AI Voiceover Subtitle Backdrop */}
-      <header className="relative z-10 text-white">
+      <header className="relative z-10 w-full text-white">
         {/* Top Bar */}
         <div className="bg-slate-950 border-b border-white/10 relative z-20">
           <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
@@ -684,22 +684,22 @@ export default function App() {
         </div>
 
         {/* Subtitle area with AI voiceover studio image backdrop */}
-        <div className="relative bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 pt-12 pb-28 sm:pt-14 sm:pb-32 px-6 overflow-hidden border-b border-indigo-900/50">
+        <div className="relative w-full bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 pt-12 pb-28 sm:pt-14 sm:pb-32 px-6 overflow-hidden border-b border-indigo-900/50">
           {!bgImageError && (
             <img
               src={aiVoiceoverBg}
               alt="Inteligência artificial realizando locução em estúdio de gravação"
               referrerPolicy="no-referrer"
               onError={() => setBgImageError(true)}
-              className="absolute inset-0 w-full h-full object-cover object-[70%_28%]"
+              className="absolute inset-0 w-full h-full min-w-full min-h-full max-w-none object-cover object-[72%_26%] sm:object-[68%_28%]"
             />
           )}
           <div
-            className="absolute inset-0 bg-gradient-to-r from-slate-950/85 via-slate-950/60 to-slate-950/45 pointer-events-none"
+            className="absolute inset-0 bg-gradient-to-r from-slate-950/60 via-slate-950/35 to-slate-950/30 pointer-events-none"
             aria-hidden="true"
           />
           <div
-            className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-slate-950/70 pointer-events-none"
+            className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-slate-950/55 pointer-events-none"
             aria-hidden="true"
           />
 
