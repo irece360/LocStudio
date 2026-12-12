@@ -118,46 +118,47 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
 
   return (
     <div ref={containerRef} className="relative">
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <label className="block text-sm font-bold text-gray-800 whitespace-nowrap">
-          Escolha o Idioma
+      <div className="flex items-center gap-2">
+        <label
+          htmlFor="language-selector-trigger"
+          className="text-sm font-bold text-gray-800 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Idiomas
         </label>
-        <span className="text-[11px] font-medium text-gray-400 whitespace-nowrap">
-          {LANGUAGES.length} idiomas
-        </span>
-      </div>
 
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        aria-expanded={isOpen}
-        aria-haspopup="listbox"
-        className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all ${
-          isOpen
-            ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-500/20 text-gray-900'
-            : 'bg-gray-50 border-gray-200 hover:border-indigo-300 hover:bg-white text-gray-800'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-lg leading-none shrink-0" aria-hidden="true">
-            {selectedLanguage.flag}
-          </span>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-gray-900 truncate">
-              {selectedLanguage.name}
-            </div>
-            <div className="text-[11px] text-gray-500 truncate">
-              {selectedLanguage.nativeName} · {selectedLanguage.id}
+        <button
+          id="language-selector-trigger"
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border text-left transition-all cursor-pointer ${
+            isOpen
+              ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-500/20 text-gray-900'
+              : 'bg-gray-50 border-gray-200 hover:border-indigo-300 hover:bg-white text-gray-800'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-sm leading-none shrink-0" aria-hidden="true">
+              {selectedLanguage.flag}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-gray-900 truncate leading-tight">
+                {selectedLanguage.name}
+              </div>
+              <div className="text-[10px] text-gray-500 truncate leading-tight">
+                {selectedLanguage.id} · {LANGUAGES.length} idiomas
+              </div>
             </div>
           </div>
-        </div>
-        <ChevronDown
-          size={16}
-          className={`text-gray-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? 'rotate-180 text-indigo-600' : ''
-          }`}
-        />
-      </button>
+          <ChevronDown
+            size={14}
+            className={`text-gray-400 shrink-0 transition-transform duration-200 ${
+              isOpen ? 'rotate-180 text-indigo-600' : ''
+            }`}
+          />
+        </button>
+      </div>
 
       {isOpen && (
         <div className="absolute left-0 right-0 top-full mt-2 z-50">

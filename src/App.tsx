@@ -23,7 +23,7 @@ import { AudioVisualizer } from './components/AudioVisualizer';
 import { extractTextFromFile } from './utils/documentParser';
 import { Language, LANGUAGES } from './data/languages';
 import { LanguageSelector } from './components/LanguageSelector';
-import { NuanceSticker, ToneSticker, VoiceGenderSticker } from './components/NuanceSticker';
+import { NuanceSticker, VoiceGenderSticker } from './components/NuanceSticker';
 import aiVoiceoverBg from './assets/images/ai_voiceover_studio_1796775570382.jpg';
 
 // Types
@@ -1002,39 +1002,39 @@ export default function App() {
               </div>
 
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <label className="text-sm font-bold text-gray-800 whitespace-nowrap truncate">
+                <div className="flex items-center gap-2.5">
+                  <label
+                    htmlFor="tone-slider"
+                    className="text-sm font-bold text-gray-800 whitespace-nowrap shrink-0"
+                  >
                     Tonalidade
                   </label>
+                  <div className="flex-1 min-w-0 flex items-center bg-gray-100 px-2.5 py-2 rounded-xl border border-gray-200/70">
+                    <input
+                      id="tone-slider"
+                      type="range"
+                      min={1}
+                      max={3}
+                      step={1}
+                      value={selectedTone.level}
+                      onChange={(e) => {
+                        const level = Number(e.target.value);
+                        const found = TONE_OPTIONS.find(t => t.level === level);
+                        if (found) setSelectedTone(found);
+                      }}
+                      aria-label="Tonalidade"
+                      className="w-full h-1.5 bg-indigo-200 rounded-full appearance-none cursor-pointer accent-indigo-600 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-indigo-600 [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-indigo-600 [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-pointer"
+                    />
+                  </div>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <p className="text-xs text-gray-400 italic leading-snug">
+                    {selectedTone.description}
+                  </p>
                   <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100 shrink-0 whitespace-nowrap">
                     {selectedTone.label}
                   </span>
                 </div>
-
-                <div className="grid grid-cols-3 gap-1.5 p-1 bg-gray-100 rounded-xl">
-                  {TONE_OPTIONS.map(tone => {
-                    const isSelected = selectedTone.level === tone.level;
-                    return (
-                      <button
-                        key={tone.level}
-                        type="button"
-                        onClick={() => setSelectedTone(tone)}
-                        className={`py-2.5 px-1 text-xs font-bold rounded-lg transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                          isSelected
-                            ? 'bg-indigo-600 text-white shadow-md'
-                            : 'bg-white text-gray-600 hover:bg-gray-50 border border-gray-200/60'
-                        }`}
-                      >
-                        <ToneSticker level={tone.level} isSelected={isSelected} />
-                        <span className="text-[9px] uppercase tracking-wider opacity-80 whitespace-nowrap mt-0.5">Nível {tone.level}</span>
-                        <span className="whitespace-nowrap">{tone.shortLabel.split(' - ')[1]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="mt-1.5 text-xs text-gray-400 italic">
-                  {selectedTone.description}
-                </p>
               </div>
 
               <div>
