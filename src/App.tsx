@@ -16,7 +16,16 @@ import {
   ClipboardPaste,
   Eraser,
   FileText,
-  X
+  X,
+  LogIn,
+  UserPlus,
+  LogOut,
+  Lock,
+  UserCheck,
+  FileSpreadsheet,
+  ExternalLink,
+  Crown,
+  ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { AudioVisualizer } from './components/AudioVisualizer';
@@ -24,7 +33,25 @@ import { extractTextFromFile } from './utils/documentParser';
 import { Language, LANGUAGES } from './data/languages';
 import { LanguageSelector } from './components/LanguageSelector';
 import { NuanceSticker, VoiceGenderSticker } from './components/NuanceSticker';
+import { AuthModal, AuthModalMode } from './components/AuthModal';
+import { AdminPanelModal } from './components/AdminPanelModal';
+import {
+  AuthActionResult,
+  connectGoogleWorkspace,
+  fetchSessionMe,
+  getCachedGoogleToken,
+  GuestUsage,
+  initGoogleAuthListener,
+  logoutAccount,
+  PublicUser,
+  syncSessionToGoogleSheets,
+} from './services/googleAuthClient';
 import aiVoiceoverBg from './assets/images/ai_voiceover_studio_1796775570382.jpg';
+
+const GUEST_FEMALE_VOICE_ID = 'ana';
+const GUEST_MALE_VOICE_ID = 'ricardo';
+const GUEST_NUANCE_ID = 'neutral';
+const GUEST_MAX_GENERATIONS = 2;
 
 // Types
 interface VoiceProfile {
@@ -188,6 +215,27 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
 
+  // Auth & Guest Usage State
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [guestUsage, setGuestUsage] = useState<GuestUsage>({
+    used: 0,
+    limit: GUEST_MAX_GENERATIONS,
+  });
+  const [spreadsheetMeta, setSpreadsheetMeta] = useState<{
+    spreadsheetId: string | null;
+    spreadsheetUrl: string | null;
+  }>({ spreadsheetId: null, spreadsheetUrl: null });
+  const [googleTokenReady, setGoogleTokenReady] = useState(false);
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
+  const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
+  const [authBannerNotice, setAuthBannerNotice] = useState<string | null>(null);
+  const [pendingSyncConfirmToken, setPendingSyncConfirmToken] = useState<string | null>(null);
+  const [isSyncingSheets, setIsSyncingSheets] = useState(false);
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+
   // Text box actions state & refs
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
@@ -202,6 +250,67 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playerSectionRef = useRef<HTMLElement | null>(null);
   const shouldScrollToResultRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+
+    const unsubscribeGoogle = initGoogleAuthListener((connected) => {
+      if (active) {
+        setGoogleTokenReady(connected);
+      }
+    });
+
+    const loadSession = async () => {
+      try {
+        const session = await fetchSessionMe();
+        if (!active) return;
+        setCurrentUser(session.user);
+        setGuestUsage(session.guestUsage || { used: 0, limit: GUEST_MAX_GENERATIONS });
+        setSpreadsheetMeta({
+          spreadsheetId: session.user?.spreadsheetId || session.spreadsheet?.spreadsheetId || null,
+          spreadsheetUrl: session.user?.spreadsheetUrl || session.spreadsheet?.spreadsheetUrl || null,
+        });
+      } catch {
+        // Fallback if backend isn't running (static build)
+      } finally {
+        if (active) {
+          setIsCheckingAuth(false);
+        }
+      }
+    };
+
+    loadSession();
+
+    return () => {
+      active = false;
+      unsubscribeGoogle();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authBannerNotice) return;
+    const timer = setTimeout(() => setAuthBannerNotice(null), 9000);
+    return () => clearTimeout(timer);
+  }, [authBannerNotice]);
+
+  useEffect(() => {
+    if (!currentUser) {
+      // Enforce guest voice & nuance restrictions whenever logged out
+      if (
+        selectedVoice.id !== GUEST_FEMALE_VOICE_ID &&
+        selectedVoice.id !== GUEST_MALE_VOICE_ID
+      ) {
+        const fallback =
+          genderFilter === 'Masculino'
+            ? VOICES.find((v) => v.id === GUEST_MALE_VOICE_ID) || VOICES[0]
+            : VOICES.find((v) => v.id === GUEST_FEMALE_VOICE_ID) || VOICES[0];
+        setSelectedVoice(fallback);
+      }
+      if (selectedNuance.id !== GUEST_NUANCE_ID) {
+        setSelectedNuance(NUANCES[0]);
+      }
+    }
+  }, [currentUser, genderFilter, selectedVoice.id, selectedNuance.id]);
 
   useEffect(() => {
     if (!isMobileMenuOpen) return;
@@ -374,8 +483,111 @@ export default function App() {
     }
   };
 
+  const openAuthPopup = (mode: AuthModalMode, message?: string) => {
+    setAuthModalMode(mode);
+    setAuthContextMessage(message || null);
+    setAuthModalOpen(true);
+    setIsMobileMenuOpen(false);
+  };
+
+  const handleAuthSuccess = (result: AuthActionResult, mode: AuthModalMode | 'google') => {
+    setCurrentUser(result.user);
+    setGoogleTokenReady(Boolean(getCachedGoogleToken()));
+    if (result.spreadsheetId || result.spreadsheetUrl) {
+      setSpreadsheetMeta({
+        spreadsheetId: result.spreadsheetId || result.user.spreadsheetId || null,
+        spreadsheetUrl: result.spreadsheetUrl || result.user.spreadsheetUrl || null,
+      });
+    }
+    setAuthModalOpen(false);
+    setAuthContextMessage(null);
+    setErrorMsg(null);
+
+    if (mode === 'register') {
+      setAuthBannerNotice(
+        result.syncedToSheets
+          ? `Bem-vindo(a), @${result.user.username}! Cadastro salvo no Google Sheets e todos os recursos liberados.`
+          : `Bem-vindo(a), @${result.user.username}! Conta criada com todos os recursos liberados.`
+      );
+    } else if (result.recognizedFromSheets) {
+      setAuthBannerNotice(
+        `Bem-vindo(a) de volta, @${result.user.username}! Usuário reconhecido via Google Sheets.`
+      );
+    } else {
+      setAuthBannerNotice(
+        `Login confirmado para @${result.user.username}. Todos os recursos estão liberados.`
+      );
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutAccount();
+    } catch {
+      // Ignore logout network errors and reset UI state cleanly
+    }
+    setCurrentUser(null);
+    setGoogleTokenReady(false);
+    setAdminPanelOpen(false);
+    setIsMobileMenuOpen(false);
+    history.forEach((item) => URL.revokeObjectURL(item.url));
+    setHistory([]);
+    setGenderFilter('Feminino');
+    setSelectedVoice(VOICES.find((v) => v.id === GUEST_FEMALE_VOICE_ID) || VOICES[0]);
+    setSelectedNuance(NUANCES[0]);
+    setAuthBannerNotice('Você saiu da sua conta. Modo visitante ativado.');
+  };
+
+  const handleRequestGoogleSync = async () => {
+    try {
+      let token = getCachedGoogleToken();
+      if (!token) {
+        const connected = await connectGoogleWorkspace();
+        token = connected.accessToken;
+        setGoogleTokenReady(true);
+      }
+      setPendingSyncConfirmToken(token);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Conexão com o Google Sheets cancelada.');
+    }
+  };
+
+  const handleConfirmGoogleSync = async () => {
+    if (!pendingSyncConfirmToken) return;
+    setIsSyncingSheets(true);
+    try {
+      const result = await syncSessionToGoogleSheets(pendingSyncConfirmToken);
+      setCurrentUser(result.user);
+      setSpreadsheetMeta({
+        spreadsheetId: result.spreadsheetId || result.user.spreadsheetId || null,
+        spreadsheetUrl: result.spreadsheetUrl || result.user.spreadsheetUrl || null,
+      });
+      setPendingSyncConfirmToken(null);
+      setAuthBannerNotice('Conta e histórico de login sincronizados com o Google Sheets!');
+    } catch (err: any) {
+      setPendingSyncConfirmToken(null);
+      setErrorMsg(err?.message || 'Erro ao sincronizar com o Google Sheets.');
+    } finally {
+      setIsSyncingSheets(false);
+    }
+  };
+
+  const isGuestMode = !currentUser;
+  const isVoiceAllowedForGuest = (voice: VoiceProfile) =>
+    voice.id === GUEST_FEMALE_VOICE_ID || voice.id === GUEST_MALE_VOICE_ID;
+  const isNuanceAllowedForGuest = (nuance: Nuance) => nuance.id === GUEST_NUANCE_ID;
+  const guestRemainingGenerations = Math.max(0, guestUsage.limit - guestUsage.used);
+
   const generateAudio = async () => {
     if (!text.trim()) return;
+
+    if (isGuestMode && guestUsage.used >= guestUsage.limit) {
+      openAuthPopup(
+        'register',
+        'Você atingiu o limite de 2 gerações de áudio do modo visitante. Crie sua conta ou faça login para gerar áudios ilimitados!'
+      );
+      return;
+    }
 
     setIsGenerating(true);
     setStatus('Iniciando geração vocal...');
@@ -440,9 +652,16 @@ export default function App() {
         setStatus('Decodificando áudio da voz...');
         const geminiData = await geminiResponse.json();
         base64Audio = geminiData?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (isGuestMode) {
+          setGuestUsage((prev) => ({
+            ...prev,
+            used: Math.min(prev.limit, prev.used + 1),
+          }));
+        }
       } else {
         const response = await fetch('/api/generate-speech', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
           },
@@ -459,6 +678,19 @@ export default function App() {
           const contentType = response.headers.get('content-type') || '';
           if (contentType.includes('application/json')) {
             const errorData = await response.json().catch(() => ({}));
+            if (response.status === 403 && errorData?.code === 'GUEST_LIMIT_REACHED') {
+              setGuestUsage(
+                errorData.guestUsage || {
+                  used: GUEST_MAX_GENERATIONS,
+                  limit: GUEST_MAX_GENERATIONS,
+                }
+              );
+              openAuthPopup(
+                'register',
+                'Você atingiu o limite de 2 gerações de áudio no modo visitante. Faça cadastro ou login para continuar!'
+              );
+              return;
+            }
             throw new Error(errorData.error || `Erro HTTP ${response.status}`);
           }
           if (response.status === 404 || response.status === 405) {
@@ -472,6 +704,9 @@ export default function App() {
         setStatus('Decodificando áudio da voz...');
         const data = await response.json();
         base64Audio = data.audioBase64;
+        if (data.guestUsage) {
+          setGuestUsage(data.guestUsage);
+        }
       }
 
       if (!base64Audio) {
@@ -518,7 +753,9 @@ export default function App() {
 
       shouldScrollToResultRef.current = true;
       setCurrentAudio(newAudio);
-      setHistory(prev => [newAudio, ...prev]);
+      if (!isGuestMode) {
+        setHistory(prev => [newAudio, ...prev]);
+      }
       setIsPlaying(false);
       setStatus('Pronto!');
     } catch (error: any) {
@@ -639,36 +876,136 @@ export default function App() {
       <header className="relative z-10 w-full text-white">
         {/* Top Bar */}
         <div className="bg-slate-950 border-b border-white/10 relative z-20">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2.5 md:py-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5 md:gap-3 shrink-0">
+          <div className="max-w-5xl mx-auto px-3 sm:px-6 py-2.5 md:py-3.5 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 md:gap-3 shrink-0 min-w-0">
               <div className="bg-indigo-600 p-1.5 md:p-2 rounded-xl shadow-lg shadow-indigo-500/25 shrink-0">
                 <Mic2 className="text-white w-4 h-4 md:w-5 md:h-5" />
               </div>
-              <h1 className="text-base sm:text-lg md:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              <h1 className="text-sm min-[380px]:text-base md:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0">
                 LocStudio AI
               </h1>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsMobileMenuOpen(true)}
-              aria-label="Abrir menu"
-              aria-expanded={isMobileMenuOpen}
-              className="md:hidden flex items-center justify-center p-1.5 text-slate-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer shrink-0"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                className="w-6 h-6"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                aria-hidden="true"
+            {/* Right Auth Controls + Mobile 2-line Drawer Button */}
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              {isCheckingAuth ? (
+                <div className="h-8 w-24 rounded-lg bg-white/10 animate-pulse" aria-hidden="true" />
+              ) : currentUser ? (
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <div
+                    className={`flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold text-white max-w-[130px] sm:max-w-[220px] ${
+                      currentUser.isAdmin
+                        ? 'bg-amber-500/15 border-amber-400/40'
+                        : 'bg-white/10 border-white/15'
+                    }`}
+                    title={`Conectado como @${currentUser.username} (${currentUser.email})${
+                      currentUser.isAdmin ? ' — Administrador (Acesso Total)' : ''
+                    }`}
+                  >
+                    {currentUser.isAdmin ? (
+                      <Crown size={14} className="text-amber-300 shrink-0" />
+                    ) : (
+                      <UserCheck size={14} className="text-emerald-400 shrink-0" />
+                    )}
+                    <span className="truncate">@{currentUser.username}</span>
+                    {currentUser.isAdmin && (
+                      <span className="hidden md:inline-flex px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 text-[10px] font-bold shrink-0">
+                        Admin
+                      </span>
+                    )}
+                  </div>
+
+                  {currentUser.isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setAdminPanelOpen(true)}
+                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] sm:text-xs font-bold shadow-md transition-colors whitespace-nowrap cursor-pointer"
+                      title="Abrir Painel do Administrador (Acesso Total)"
+                    >
+                      <ShieldCheck size={13} className="shrink-0" />
+                      <span className="hidden sm:inline">Painel Admin</span>
+                      <span className="sm:hidden">Admin</span>
+                    </button>
+                  )}
+
+                  {spreadsheetMeta.spreadsheetUrl ? (
+                    <a
+                      href={spreadsheetMeta.spreadsheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap"
+                      title="Abrir planilha de Cadastros e Logins no Google Sheets"
+                    >
+                      <FileSpreadsheet size={13} className="shrink-0" />
+                      <span className="hidden min-[420px]:inline">Planilha</span>
+                      <ExternalLink size={11} className="shrink-0" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRequestGoogleSync}
+                      className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/30 text-indigo-100 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                      title="Sincronizar conta e logins com Google Sheets"
+                    >
+                      <FileSpreadsheet size={13} className="shrink-0" />
+                      <span className="hidden min-[420px]:inline">
+                        {googleTokenReady ? 'Sincronizar Sheets' : 'Conectar Sheets'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200 hover:text-white text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                    title="Fazer logoff"
+                  >
+                    <LogOut size={13} className="shrink-0" />
+                    <span>Sair</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAuthPopup('login')}
+                    className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <LogIn size={13} className="shrink-0" />
+                    <span>Entrar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthPopup('register')}
+                    className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] sm:text-xs font-bold shadow-md shadow-indigo-600/25 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <UserPlus size={13} className="shrink-0" />
+                    <span>Cadastrar</span>
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsMobileMenuOpen(true)}
+                aria-label="Abrir menu"
+                aria-expanded={isMobileMenuOpen}
+                className="md:hidden flex items-center justify-center p-1.5 text-slate-200 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer shrink-0"
               >
-                <line x1="4" y1="8.5" x2="20" y2="8.5" />
-                <line x1="4" y1="15.5" x2="20" y2="15.5" />
-              </svg>
-            </button>
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-6 h-6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <line x1="4" y1="8.5" x2="20" y2="8.5" />
+                  <line x1="4" y1="15.5" x2="20" y2="15.5" />
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -759,6 +1096,37 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {authBannerNotice && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2 flex-wrap"
+                >
+                  <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+                    <span>{authBannerNotice}</span>
+                    {spreadsheetMeta.spreadsheetUrl && (
+                      <a
+                        href={spreadsheetMeta.spreadsheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold whitespace-nowrap shadow-xs transition-colors"
+                      >
+                        <FileSpreadsheet size={12} />
+                        <span>Abrir Planilha</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAuthBannerNotice(null)}
+                    className="text-emerald-600 hover:text-emerald-900 shrink-0 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </motion.div>
+              )}
 
               {errorMsg && (
                 <motion.div 
@@ -879,6 +1247,29 @@ export default function App() {
                       </button>
                     </span>
                   )}
+                  {isGuestMode && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg border ${
+                        guestRemainingGenerations > 0
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      <Lock size={11} className="shrink-0" />
+                      <span>
+                        {guestRemainingGenerations > 0
+                          ? `Visitante: ${guestRemainingGenerations} de ${guestUsage.limit} gerações`
+                          : 'Limite de 2 gerações atingido'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openAuthPopup('register')}
+                        className="underline font-bold hover:text-indigo-700 cursor-pointer"
+                      >
+                        Liberar
+                      </button>
+                    </span>
+                  )}
                 </div>
                 <button
                   onClick={generateAudio}
@@ -886,6 +1277,8 @@ export default function App() {
                   className={`hidden md:flex items-center gap-2 px-8 py-3 rounded-xl font-bold transition-all shadow-lg cursor-pointer ${
                     isGenerating || !text.trim()
                       ? 'bg-gray-200 text-gray-400 cursor-not-allowed shadow-none'
+                      : isGuestMode && guestRemainingGenerations === 0
+                      ? 'bg-amber-600 text-white hover:bg-amber-700 active:scale-95'
                       : 'bg-indigo-600 text-white hover:bg-indigo-700 hover:shadow-indigo-200 active:scale-95'
                   }`}
                 >
@@ -893,6 +1286,11 @@ export default function App() {
                     <>
                       <Loader2 className="animate-spin" size={20} />
                       {status || 'Gerando...'}
+                    </>
+                  ) : isGuestMode && guestRemainingGenerations === 0 ? (
+                    <>
+                      <Lock size={18} />
+                      Cadastre-se para Gerar
                     </>
                   ) : (
                     <>
@@ -973,7 +1371,11 @@ export default function App() {
                       onClick={() => {
                         setGenderFilter('Feminino');
                         if (selectedVoice.gender !== 'Feminino') {
-                          setSelectedVoice(VOICES.find(v => v.gender === 'Feminino') || VOICES[0]);
+                          setSelectedVoice(
+                            VOICES.find((v) => v.id === GUEST_FEMALE_VOICE_ID) ||
+                              VOICES.find((v) => v.gender === 'Feminino') ||
+                              VOICES[0]
+                          );
                         }
                       }}
                       className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
@@ -990,7 +1392,11 @@ export default function App() {
                       onClick={() => {
                         setGenderFilter('Masculino');
                         if (selectedVoice.gender !== 'Masculino') {
-                          setSelectedVoice(VOICES.find(v => v.gender === 'Masculino') || VOICES[0]);
+                          setSelectedVoice(
+                            VOICES.find((v) => v.id === GUEST_MALE_VOICE_ID) ||
+                              VOICES.find((v) => v.gender === 'Masculino') ||
+                              VOICES[0]
+                          );
                         }
                       }}
                       className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
@@ -1006,29 +1412,66 @@ export default function App() {
                 </div>
                 <select
                   value={selectedVoice.id}
-                  onChange={(e) => setSelectedVoice(VOICES.find(v => v.id === e.target.value) || VOICES[0])}
+                  onChange={(e) => {
+                    const nextVoice = VOICES.find((v) => v.id === e.target.value) || VOICES[0];
+                    if (isGuestMode && !isVoiceAllowedForGuest(nextVoice)) {
+                      openAuthPopup(
+                        'register',
+                        'No modo visitante apenas 1 voz feminina (Ana) e 1 voz masculina (Ricardo) estão disponíveis. Cadastre-se para liberar todas as 27 vozes!'
+                      );
+                      return;
+                    }
+                    setSelectedVoice(nextVoice);
+                  }}
                   className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-medium text-sm"
                 >
                   {genderFilter === 'Feminino' && (
                     <optgroup label="👩 Vozes Femininas">
-                      {VOICES.filter(v => v.gender === 'Feminino').map(voice => (
-                        <option key={voice.id} value={voice.id}>
-                          {voice.name} ({voice.description})
-                        </option>
-                      ))}
+                      {VOICES.filter((v) => v.gender === 'Feminino').map((voice) => {
+                        const locked = isGuestMode && !isVoiceAllowedForGuest(voice);
+                        return (
+                          <option key={voice.id} value={voice.id} disabled={locked}>
+                            {locked
+                              ? `🔒 ${voice.name} (${voice.description}) — Cadastro necessário`
+                              : `${voice.name} (${voice.description})`}
+                          </option>
+                        );
+                      })}
                     </optgroup>
                   )}
                   {genderFilter === 'Masculino' && (
                     <optgroup label="👨 Vozes Masculinas">
-                      {VOICES.filter(v => v.gender === 'Masculino').map(voice => (
-                        <option key={voice.id} value={voice.id}>
-                          {voice.name} ({voice.description})
-                        </option>
-                      ))}
+                      {VOICES.filter((v) => v.gender === 'Masculino').map((voice) => {
+                        const locked = isGuestMode && !isVoiceAllowedForGuest(voice);
+                        return (
+                          <option key={voice.id} value={voice.id} disabled={locked}>
+                            {locked
+                              ? `🔒 ${voice.name} (${voice.description}) — Cadastro necessário`
+                              : `${voice.name} (${voice.description})`}
+                          </option>
+                        );
+                      })}
                     </optgroup>
                   )}
                 </select>
-                <p className="mt-1.5 text-xs text-gray-400 italic">{selectedVoice.description}</p>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <p className="text-xs text-gray-400 italic">{selectedVoice.description}</p>
+                  {isGuestMode && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAuthPopup(
+                          'register',
+                          'Cadastre-se gratuitamente para desbloquear todas as vozes femininas e masculinas.'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Lock size={11} />
+                      <span>Liberar +25 vozes</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -1068,23 +1511,48 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block text-sm font-bold text-gray-800 mb-2 whitespace-nowrap">Nuance / Emoção</label>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="block text-sm font-bold text-gray-800 whitespace-nowrap">Nuance / Emoção</label>
+                  {isGuestMode && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200 whitespace-nowrap">
+                      <Lock size={10} />
+                      <span>1 liberada (Visitante)</span>
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1.5 snap-x snap-mandatory custom-scrollbar">
-                  {NUANCES.map(nuance => {
+                  {NUANCES.map((nuance) => {
                     const isSelected = selectedNuance.id === nuance.id;
+                    const locked = isGuestMode && !isNuanceAllowedForGuest(nuance);
                     return (
                       <button
                         key={nuance.id}
                         type="button"
-                        onClick={() => setSelectedNuance(nuance)}
-                        title={nuance.label}
-                        className={`shrink-0 snap-start min-w-[70px] flex flex-col items-center justify-center gap-1 px-2.5 py-2 text-center rounded-xl border transition-all cursor-pointer ${
-                          isSelected
+                        onClick={() => {
+                          if (locked) {
+                            openAuthPopup(
+                              'register',
+                              'No modo visitante apenas a nuance Neutro está disponível. Cadastre-se para liberar todas as nuances de voz!'
+                            );
+                            return;
+                          }
+                          setSelectedNuance(nuance);
+                        }}
+                        title={locked ? `${nuance.label} — Requer cadastro` : nuance.label}
+                        className={`relative shrink-0 snap-start min-w-[70px] flex flex-col items-center justify-center gap-1 px-2.5 py-2 text-center rounded-xl border transition-all cursor-pointer ${
+                          locked
+                            ? 'bg-gray-50 border-gray-200/70 text-gray-400 opacity-75 hover:opacity-100 hover:border-indigo-200'
+                            : isSelected
                             ? 'bg-indigo-50 border-indigo-300 text-indigo-800 shadow-sm'
                             : 'bg-white border-gray-200/80 text-gray-600 hover:border-gray-300 hover:bg-gray-50'
                         }`}
                       >
-                        <NuanceSticker id={nuance.id} isSelected={isSelected} size="sm" />
+                        {locked && (
+                          <span className="absolute top-1 right-1 text-amber-600" aria-hidden="true">
+                            <Lock size={10} />
+                          </span>
+                        )}
+                        <NuanceSticker id={nuance.id} isSelected={isSelected && !locked} size="sm" />
                         <span className="text-[10px] font-bold leading-tight whitespace-nowrap">
                           {nuance.label}
                         </span>
@@ -1103,47 +1571,82 @@ export default function App() {
                 <History size={18} className="text-indigo-500 shrink-0" />
                 <h2 className="text-sm sm:text-base font-bold text-gray-900 tracking-tight whitespace-nowrap truncate">Histórico</h2>
               </div>
-              <button
-                type="button"
-                onClick={clearHistory}
-                disabled={history.length === 0}
-                className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Limpar Histórico"
-              >
-                <Trash2 size={12} />
-                <span>Limpar Histórico</span>
-              </button>
-            </div>
-            <div className="space-y-3 max-h-60 overflow-y-auto pr-2 custom-scrollbar">
-              {history.length === 0 ? (
-                <p className="text-center py-8 text-gray-400 text-sm italic">Nenhum áudio gerado ainda.</p>
-              ) : (
-                history.map((item) => (
-                  <div 
-                    key={item.id}
-                    onClick={() => {
-                      setCurrentAudio(item);
-                      setIsPlaying(false);
-                    }}
-                    className={`p-3 rounded-xl border cursor-pointer transition-all hover:shadow-md ${
-                      currentAudio?.id === item.id ? 'bg-indigo-50 border-indigo-100' : 'bg-gray-50 border-transparent'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs font-bold text-indigo-600">{item.voiceName}</span>
-                        <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-medium">{item.nuanceLabel}</span>
-                        {item.toneLabel && (
-                          <span className="text-[10px] bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded font-medium">{item.toneLabel}</span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-gray-400">{new Date(item.timestamp).toLocaleTimeString()}</span>
-                    </div>
-                    <p className="text-xs text-gray-600 line-clamp-2 leading-tight">{item.text}</p>
-                  </div>
-                ))
+              {!isGuestMode && (
+                <button
+                  type="button"
+                  onClick={clearHistory}
+                  disabled={history.length === 0}
+                  className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200/80 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Limpar Histórico"
+                >
+                  <Trash2 size={12} />
+                  <span>Limpar Histórico</span>
+                </button>
               )}
             </div>
+
+            {isGuestMode ? (
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-4 text-center space-y-3">
+                <div className="mx-auto w-9 h-9 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center">
+                  <Lock size={16} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-slate-800">
+                    Histórico indisponível sem cadastro
+                  </p>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Faça login ou cadastre-se para salvar e reproduzir seu histórico de locuções.
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAuthPopup('login')}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+                  >
+                    Entrar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAuthPopup('register')}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Cadastrar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-60 overflow-y-auto pr-2 custom-scrollbar">
+                {history.length === 0 ? (
+                  <p className="text-center py-8 text-gray-400 text-sm italic">Nenhum áudio gerado ainda.</p>
+                ) : (
+                  history.map((item) => (
+                    <div 
+                      key={item.id}
+                      onClick={() => {
+                        setCurrentAudio(item);
+                        setIsPlaying(false);
+                      }}
+                      className={`p-3 rounded-xl border cursor-pointer transition-all hover:shadow-md ${
+                        currentAudio?.id === item.id ? 'bg-indigo-50 border-indigo-100' : 'bg-gray-50 border-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-indigo-600">{item.voiceName}</span>
+                          <span className="text-[10px] bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded font-medium">{item.nuanceLabel}</span>
+                          {item.toneLabel && (
+                            <span className="text-[10px] bg-gray-200 text-gray-700 px-1.5 py-0.5 rounded font-medium">{item.toneLabel}</span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-gray-400">{new Date(item.timestamp).toLocaleTimeString()}</span>
+                      </div>
+                      <p className="text-xs text-gray-600 line-clamp-2 leading-tight">{item.text}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
           </section>
         </div>
       </main>
@@ -1198,20 +1701,121 @@ export default function App() {
                   </button>
                 </div>
 
+                <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-2.5">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Conta do usuário
+                  </span>
+                  {currentUser ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        {currentUser.isAdmin ? (
+                          <Crown size={16} className="text-amber-500 shrink-0" />
+                        ) : (
+                          <UserCheck size={16} className="text-emerald-600 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-sm font-bold text-slate-900 truncate">
+                              @{currentUser.username}
+                            </p>
+                            {currentUser.isAdmin && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                                Admin
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">{currentUser.email}</p>
+                        </div>
+                      </div>
+                      {currentUser.isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMobileMenuOpen(false);
+                            setAdminPanelOpen(true);
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                        >
+                          <ShieldCheck size={14} />
+                          <span>Painel Admin (Acesso Total)</span>
+                        </button>
+                      )}
+                      {spreadsheetMeta.spreadsheetUrl ? (
+                        <a
+                          href={spreadsheetMeta.spreadsheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold"
+                        >
+                          <FileSpreadsheet size={13} />
+                          <span>Abrir Planilha Google Sheets</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleRequestGoogleSync}
+                          className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold cursor-pointer"
+                        >
+                          <FileSpreadsheet size={13} />
+                          <span>Sincronizar Google Sheets</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold cursor-pointer"
+                      >
+                        <LogOut size={13} />
+                        <span>Sair da Conta</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Modo visitante ({guestRemainingGenerations} de {guestUsage.limit} gerações restantes).
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openAuthPopup('login')}
+                          className="py-2 px-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
+                        >
+                          Entrar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openAuthPopup('register')}
+                          className="py-2 px-3 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Cadastrar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1.5">
                   <span className="text-[11px] font-semibold text-slate-500">
                     Versão do aplicativo
                   </span>
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-base font-bold text-slate-900">
-                      Versão Básica
+                      {currentUser?.isAdmin ? 'Versão Administrador' : 'Versão Básica'}
                     </p>
-                    <span className="px-2 py-0.5 text-[11px] font-bold bg-indigo-100 text-indigo-700 rounded-full">
-                      Ativa
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-bold rounded-full ${
+                        currentUser?.isAdmin
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-indigo-100 text-indigo-700'
+                      }`}
+                    >
+                      {currentUser?.isAdmin ? 'Acesso Total' : 'Ativa'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 leading-relaxed pt-1">
-                    Você está utilizando a edição gratuita com os recursos essenciais de locução.
+                    {currentUser?.isAdmin
+                      ? 'Acesso total liberado para vozes, nuances, histórico, gerações ilimitadas e gestão.'
+                      : 'Você está utilizando a edição gratuita com os recursos essenciais de locução.'}
                   </p>
                 </div>
 
@@ -1263,6 +1867,8 @@ export default function App() {
             className={`pointer-events-auto w-full flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-bold text-base transition-all cursor-pointer ${
               isGenerating || !text.trim()
                 ? 'bg-slate-200/95 backdrop-blur-md text-slate-500 border border-slate-300 shadow-lg shadow-slate-900/15 cursor-not-allowed'
+                : isGuestMode && guestRemainingGenerations === 0
+                ? 'bg-amber-600 text-white hover:bg-amber-700 shadow-xl ring-2 ring-white/80 active:scale-95'
                 : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-xl shadow-indigo-950/35 ring-2 ring-white/80 active:scale-95'
             }`}
           >
@@ -1271,15 +1877,118 @@ export default function App() {
                 <Loader2 className="animate-spin" size={20} />
                 {status || 'Gerando...'}
               </>
+            ) : isGuestMode && guestRemainingGenerations === 0 ? (
+              <>
+                <Lock size={18} />
+                Cadastre-se para Gerar
+              </>
             ) : (
               <>
                 <Volume2 size={20} />
-                Gerar Áudio
+                <span>
+                  {isGuestMode
+                    ? `Gerar Áudio (${guestRemainingGenerations}/${guestUsage.limit})`
+                    : 'Gerar Áudio'}
+                </span>
               </>
             )}
           </button>
         </div>
       </div>
+
+      {/* Login & Registration Popup Modal */}
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        contextMessage={authContextMessage}
+        spreadsheetId={spreadsheetMeta.spreadsheetId}
+        spreadsheetUrl={spreadsheetMeta.spreadsheetUrl}
+        onSpreadsheetCreated={(info) =>
+          setSpreadsheetMeta({
+            spreadsheetId: info.spreadsheetId,
+            spreadsheetUrl: info.spreadsheetUrl,
+          })
+        }
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthContextMessage(null);
+        }}
+        onSuccess={handleAuthSuccess}
+      />
+
+      {/* Explicit Confirmation Modal for Manual Google Sheets Sync */}
+      <AnimatePresence>
+        {pendingSyncConfirmToken && (
+          <div
+            className="fixed inset-0 z-[160] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sync-confirm-title"
+          >
+            <div
+              onClick={() => !isSyncingSheets && setPendingSyncConfirmToken(null)}
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-emerald-100 text-emerald-700 shrink-0">
+                  <FileSpreadsheet size={20} />
+                </div>
+                <div className="space-y-1">
+                  <h3 id="sync-confirm-title" className="text-sm font-bold text-slate-900">
+                    Confirmar sincronização no Google Sheets
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Deseja criar ou atualizar a planilha "LocStudio AI - Usuários e Logins" com seus dados de cadastro e registro de login?
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingSyncConfirmToken(null)}
+                  disabled={isSyncingSheets}
+                  className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmGoogleSync}
+                  disabled={isSyncingSheets}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isSyncingSheets ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Sincronizando...</span>
+                    </>
+                  ) : (
+                    <span>Confirmar</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Administrator Panel Modal */}
+      {currentUser?.isAdmin && (
+        <AdminPanelModal
+          isOpen={adminPanelOpen}
+          currentUser={currentUser}
+          onClose={() => setAdminPanelOpen(false)}
+          onUserUpdated={(updated) => setCurrentUser(updated)}
+          onSpreadsheetUpdated={(info) =>
+            setSpreadsheetMeta({
+              spreadsheetId: info.spreadsheetId,
+              spreadsheetUrl: info.spreadsheetUrl,
+            })
+          }
+        />
+      )}
 
       <style>{`
         .custom-scrollbar {
