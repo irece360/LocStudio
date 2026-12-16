@@ -87,6 +87,14 @@ function getOrCreateSigningSecret(): string {
     return envSecret;
   }
 
+  const serverApiKey = process.env.GEMINI_API_KEY?.trim();
+  if (serverApiKey && serverApiKey.length >= 16) {
+    return crypto
+      .createHmac('sha256', serverApiKey)
+      .update('locstudio-ai-signing-secret-v1')
+      .digest('hex');
+  }
+
   const row = db
     .prepare('SELECT value FROM app_meta WHERE key = ?')
     .get('session_signing_secret') as { value: string } | undefined;
@@ -395,7 +403,7 @@ export interface CaptchaChallengeResponse {
   }>;
 }
 
-const CAPTCHA_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CAPTCHA_ALPHABET = 'ACDEFHJKMNPRTWXY3479';
 const CAPTCHA_COLORS = ['#312e81', '#4338ca', '#1e40af', '#6d28d9', '#0f172a'];
 
 export function createCaptchaChallenge(): CaptchaChallengeResponse {
@@ -408,7 +416,7 @@ export function createCaptchaChallenge(): CaptchaChallengeResponse {
   }
 
   const nonce = crypto.randomBytes(12).toString('hex');
-  const exp = Date.now() + 5 * 60 * 1000; // 5 minutes
+  const exp = Date.now() + 10 * 60 * 1000; // 10 minutes
   const answerHash = crypto
     .createHmac('sha256', SIGNING_SECRET)
     .update(`${nonce}:${code}`)
@@ -418,24 +426,24 @@ export function createCaptchaChallenge(): CaptchaChallengeResponse {
 
   const chars = code.split('').map((char, index) => ({
     char,
-    x: 24 + index * 32 + crypto.randomInt(-3, 4),
-    y: 34 + crypto.randomInt(-5, 6),
-    rotate: crypto.randomInt(-18, 19),
+    x: 22 + index * 34 + crypto.randomInt(-2, 3),
+    y: 34 + crypto.randomInt(-3, 4),
+    rotate: crypto.randomInt(-10, 11),
     color: CAPTCHA_COLORS[crypto.randomInt(0, CAPTCHA_COLORS.length)],
   }));
 
-  const lines = Array.from({ length: 4 }, () => ({
-    x1: crypto.randomInt(4, 35),
-    y1: crypto.randomInt(6, 48),
-    x2: crypto.randomInt(140, 176),
-    y2: crypto.randomInt(6, 48),
+  const lines = Array.from({ length: 3 }, () => ({
+    x1: crypto.randomInt(4, 30),
+    y1: crypto.randomInt(8, 44),
+    x2: crypto.randomInt(148, 176),
+    y2: crypto.randomInt(8, 44),
     color: CAPTCHA_COLORS[crypto.randomInt(0, CAPTCHA_COLORS.length)],
   }));
 
-  const dots = Array.from({ length: 18 }, () => ({
-    cx: crypto.randomInt(6, 174),
-    cy: crypto.randomInt(6, 48),
-    r: crypto.randomInt(1, 3),
+  const dots = Array.from({ length: 12 }, () => ({
+    cx: crypto.randomInt(8, 172),
+    cy: crypto.randomInt(8, 44),
+    r: crypto.randomInt(1, 2),
     color: CAPTCHA_COLORS[crypto.randomInt(0, CAPTCHA_COLORS.length)],
   }));
 

@@ -73,11 +73,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const captchaInputRef = useRef<HTMLInputElement | null>(null);
   const captchaReqIdRef = useRef(0);
 
-  const loadCaptcha = async (retries = 2) => {
+  const loadCaptcha = async (retries = 3) => {
     const reqId = ++captchaReqIdRef.current;
     setIsLoadingCaptcha(true);
     setCaptchaError(null);
 
+    const backoffMs = [350, 700, 1200];
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const challenge = await fetchCaptchaChallenge();
@@ -90,7 +91,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       } catch {
         if (reqId !== captchaReqIdRef.current) return;
         if (attempt < retries) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
+          const wait = backoffMs[attempt] ?? 1200;
+          await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
       }
@@ -207,6 +209,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting || isConnectingGoogle || isRequestingCode) return;
     setErrorMsg(null);
     setResetRequestNotice(null);
 
@@ -321,6 +324,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onSuccess(result, 'register');
       } catch (err: any) {
         setErrorMsg(err?.message || 'Não foi possível concluir o cadastro.');
+        setCaptchaInput('');
         loadCaptcha();
       } finally {
         setIsSubmitting(false);
@@ -750,7 +754,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                     y2={line.y2}
                                     stroke={line.color}
                                     strokeWidth="1.2"
-                                    strokeOpacity="0.35"
+                                    strokeOpacity="0.22"
                                   />
                                 ))}
                                 {captcha.dots.map((dot, i) => (
@@ -760,7 +764,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                     cy={dot.cy}
                                     r={dot.r}
                                     fill={dot.color}
-                                    fillOpacity="0.28"
+                                    fillOpacity="0.2"
                                   />
                                 ))}
                                 {captcha.chars.map((item, i) => (
@@ -771,7 +775,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                     fill={item.color}
                                     fontSize="24"
                                     fontWeight="800"
-                                    fontFamily="monospace"
+                                    fontFamily="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
                                     textAnchor="middle"
                                     transform={`rotate(${item.rotate} ${item.x} ${item.y})`}
                                   >

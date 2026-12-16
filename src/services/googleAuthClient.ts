@@ -189,10 +189,20 @@ export async function fetchSessionMe(): Promise<AuthSessionState> {
 }
 
 export async function fetchCaptchaChallenge(): Promise<CaptchaChallenge> {
-  const challenge = await apiRequest<CaptchaChallenge>(`/api/auth/captcha?_=${Date.now()}`, {
+  const res = await fetch(`/api/auth/captcha?_=${Date.now()}`, {
     method: 'GET',
     cache: 'no-store',
+    credentials: 'include',
+    headers: {
+      Accept: 'application/json',
+    },
   });
+
+  if (!res.ok) {
+    throw new Error(`Falha ao carregar CAPTCHA (HTTP ${res.status}).`);
+  }
+
+  const challenge = (await res.json()) as CaptchaChallenge;
   if (
     !challenge ||
     typeof challenge.captchaToken !== 'string' ||
