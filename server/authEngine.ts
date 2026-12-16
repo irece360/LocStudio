@@ -41,6 +41,19 @@ db.exec(`
     status TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS password_resets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+  );
 `);
 
 // Safe migration if database already existed without role column
@@ -184,6 +197,37 @@ export function verifyPassword(password: string, storedHash: string): boolean {
     const expectedBuf = Buffer.from(expectedHex, 'hex');
     if (actualBuf.length !== expectedBuf.length) return false;
     return crypto.timingSafeEqual(actualBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRecoveryCode(): string {
+  let code = '';
+  for (let i = 0; i < 8; i++) {
+    code += RECOVERY_CODE_ALPHABET[crypto.randomInt(0, RECOVERY_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+export function hashRecoveryCode(code: string): string {
+  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return crypto.createHmac('sha256', SIGNING_SECRET).update(`reset:${normalized}`).digest('hex');
+}
+
+export function verifyRecoveryCode(code: string, expectedHash: string | null | undefined): boolean {
+  if (!code || !expectedHash) return false;
+  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (normalized.length !== 8) return false;
+
+  try {
+    const candidateHex = hashRecoveryCode(normalized);
+    const a = Buffer.from(candidateHex, 'hex');
+    const b = Buffer.from(expectedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   } catch {
     return false;
   }

@@ -490,7 +490,10 @@ export default function App() {
     setIsMobileMenuOpen(false);
   };
 
-  const handleAuthSuccess = (result: AuthActionResult, mode: AuthModalMode | 'google') => {
+  const handleAuthSuccess = (
+    result: AuthActionResult,
+    mode: AuthModalMode | 'google' | 'reset'
+  ) => {
     setCurrentUser(result.user);
     setGoogleTokenReady(Boolean(getCachedGoogleToken()));
     if (result.spreadsheetId || result.spreadsheetUrl) {
@@ -503,7 +506,11 @@ export default function App() {
     setAuthContextMessage(null);
     setErrorMsg(null);
 
-    if (mode === 'register') {
+    if (mode === 'reset') {
+      setAuthBannerNotice(
+        `Senha redefinida com sucesso para @${result.user.username}! Você já está conectado.`
+      );
+    } else if (mode === 'register') {
       setAuthBannerNotice(
         result.syncedToSheets
           ? `Bem-vindo(a), @${result.user.username}! Cadastro salvo no Google Sheets e todos os recursos liberados.`

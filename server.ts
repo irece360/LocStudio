@@ -8,11 +8,13 @@ import {
   clearCookieHeader,
   createCaptchaChallenge,
   db,
+  generateRecoveryCode,
   getAuthenticatedUserFromRequest,
   getGuestGenerationsUsed,
   getSavedSpreadsheetMeta,
   GUEST_GENERATION_LIMIT,
   hashPassword,
+  hashRecoveryCode,
   isAdminEmail,
   isUserAdmin,
   recordLoginEvent,
@@ -20,11 +22,12 @@ import {
   SESSION_COOKIE_NAME,
   setGuestGenerationsUsedCookie,
   setSessionCookie,
-  StoredUser,
+  type StoredUser,
   toPublicUser,
   validateSameOriginRequest,
   verifyCaptchaChallenge,
   verifyPassword,
+  verifyRecoveryCode,
 } from './server/authEngine.ts';
 import {
   appendSheetLogin,
@@ -33,6 +36,7 @@ import {
   findOrCreateSpreadsheet,
   readSheetLogins,
   readSheetUsers,
+  updateSheetUserPasswordHash,
 } from './server/sheetsClient.ts';
 
 dotenv.config();
@@ -84,6 +88,8 @@ const getGeminiClient = () => {
 
 app.get('/api/auth/captcha', (_req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
     const challenge = createCaptchaChallenge();
     return res.json(challenge);
   } catch (err) {
@@ -673,6 +679,271 @@ app.post('/api/auth/logout', (req, res) => {
   return res.json({ ok: true });
 });
 
+app.post('/api/auth/reset-password-google', async (req, res) => {
+  if (!validateSameOriginRequest(req)) {
+    return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+  }
+
+  try {
+    const googleAccessToken = extractBearerToken(req);
+    if (!googleAccessToken) {
+      return res.status(401).json({ error: 'Conecte sua conta Google para confirmar sua identidade.' });
+    }
+
+    const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
+    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
+
+    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
+    if (!captchaResult.valid) {
+      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
+    }
+
+    if (!rawIdentifier) {
+      return res.status(400).json({ error: 'Informe seu nome de usuário ou e-mail.' });
+    }
+
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'A nova senha deve conter entre 6 e 128 caracteres.' });
+    }
+
+    const googleProfile = await fetchGoogleUserProfile(googleAccessToken);
+    if (!googleProfile.emailVerified) {
+      return res.status(403).json({ error: 'O e-mail da conta Google precisa estar verificado.' });
+    }
+
+    const identifierLower = rawIdentifier.toLowerCase();
+    const user = db
+      .prepare('SELECT * FROM users WHERE username_lower = ? OR email = ?')
+      .get(identifierLower, identifierLower) as StoredUser | undefined;
+
+    if (!user) {
+      return res.status(404).json({
+        error: 'Nenhuma conta cadastrada foi encontrada para o usuário ou e-mail informado.',
+      });
+    }
+
+    const googleEmailLower = googleProfile.email.toLowerCase();
+    const matchesAccountEmail =
+      user.email.toLowerCase() === googleEmailLower ||
+      (user.google_email && user.google_email.toLowerCase() === googleEmailLower);
+
+    if (!matchesAccountEmail) {
+      return res.status(403).json({
+        error:
+          'A conta Google autorizada não pertence ao e-mail desta conta. Use a conta Google cadastrada ou solicite um código ao administrador.',
+      });
+    }
+
+    const newHash = hashPassword(newPassword);
+    const nowIso = new Date().toISOString();
+
+    db.prepare('UPDATE users SET password_hash = ?, google_email = COALESCE(google_email, ?), last_login_at = ? WHERE id = ?').run(
+      newHash,
+      googleEmailLower,
+      nowIso,
+      user.id
+    );
+
+    const savedSheet = getSavedSpreadsheetMeta();
+    const targetSheetId = user.spreadsheet_id || savedSheet.spreadsheetId;
+    let syncedToSheets = false;
+
+    if (targetSheetId) {
+      try {
+        await updateSheetUserPasswordHash(googleAccessToken, targetSheetId, user.email, newHash);
+        await appendSheetLogin(googleAccessToken, targetSheetId, {
+          id: crypto.randomUUID(),
+          username: user.username,
+          email: user.email,
+          timestamp: nowIso,
+          method: 'Redefinição de Senha (Google)',
+          status: 'Sucesso',
+        });
+        syncedToSheets = true;
+      } catch (sheetErr: any) {
+        if (sheetErr?.message === 'GOOGLE_TOKEN_EXPIRED') {
+          return res.status(401).json({
+            error: 'Sua autorização do Google expirou. Tente novamente.',
+            code: 'GOOGLE_TOKEN_EXPIRED',
+          });
+        }
+        console.warn('Aviso ao atualizar senha no Google Sheets:', sheetErr?.message);
+      }
+    }
+
+    recordLoginEvent({
+      userId: user.id,
+      username: user.username,
+      email: user.email,
+      method: 'Redefinição de Senha (Google)',
+      status: 'Sucesso',
+    });
+
+    const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as StoredUser;
+    setSessionCookie(req, res, updatedUser.id);
+
+    return res.json({
+      user: toPublicUser(updatedUser),
+      syncedToSheets,
+      spreadsheetId: updatedUser.spreadsheet_id || savedSheet.spreadsheetId,
+      spreadsheetUrl: updatedUser.spreadsheet_url || savedSheet.spreadsheetUrl,
+    });
+  } catch (err: any) {
+    if (err?.message === 'GOOGLE_TOKEN_EXPIRED') {
+      return res.status(401).json({
+        error: 'Sua autorização do Google expirou. Conecte novamente.',
+        code: 'GOOGLE_TOKEN_EXPIRED',
+      });
+    }
+    console.error('Erro em /api/auth/reset-password-google:', err);
+    return res.status(500).json({ error: err?.message || 'Erro ao redefinir senha.' });
+  }
+});
+
+app.post('/api/auth/forgot-password/request', (req, res) => {
+  if (!validateSameOriginRequest(req)) {
+    return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+  }
+
+  try {
+    const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
+    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
+
+    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
+    if (!captchaResult.valid) {
+      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
+    }
+
+    if (!rawIdentifier) {
+      return res.status(400).json({ error: 'Informe seu nome de usuário ou e-mail.' });
+    }
+
+    const identifierLower = rawIdentifier.toLowerCase();
+    const user = db
+      .prepare('SELECT * FROM users WHERE username_lower = ? OR email = ?')
+      .get(identifierLower, identifierLower) as StoredUser | undefined;
+
+    if (user) {
+      const nowIso = new Date().toISOString();
+      const expiresIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      db.prepare("DELETE FROM password_resets WHERE user_id = ? AND status = 'pending'").run(user.id);
+      db.prepare(
+        `INSERT INTO password_resets (id, user_id, username, email, code_hash, status, attempts, expires_at, created_at)
+         VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?, ?)`
+      ).run(crypto.randomUUID(), user.id, user.username, user.email, expiresIso, nowIso);
+    }
+
+    return res.json({
+      ok: true,
+      message:
+        'Solicitação registrada! Peça ao administrador do site o código de recuperação de 8 caracteres para concluir a redefinição abaixo.',
+    });
+  } catch (err: any) {
+    console.error('Erro em /api/auth/forgot-password/request:', err);
+    return res.status(500).json({ error: 'Erro ao registrar solicitação de redefinição.' });
+  }
+});
+
+app.post('/api/auth/forgot-password/confirm', (req, res) => {
+  if (!validateSameOriginRequest(req)) {
+    return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+  }
+
+  try {
+    const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
+    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
+
+    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
+    if (!captchaResult.valid) {
+      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
+    }
+
+    if (!rawIdentifier || !code) {
+      return res.status(400).json({ error: 'Informe o usuário/e-mail e o código de recuperação.' });
+    }
+
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'A nova senha deve conter entre 6 e 128 caracteres.' });
+    }
+
+    const identifierLower = rawIdentifier.toLowerCase();
+    const user = db
+      .prepare('SELECT * FROM users WHERE username_lower = ? OR email = ?')
+      .get(identifierLower, identifierLower) as StoredUser | undefined;
+
+    if (!user) {
+      return res.status(400).json({ error: 'Código de recuperação inválido ou expirado.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const resetRow = db
+      .prepare(
+        `SELECT * FROM password_resets
+         WHERE user_id = ? AND status = 'issued' AND expires_at > ?
+         ORDER BY datetime(created_at) DESC
+         LIMIT 1`
+      )
+      .get(user.id, nowIso) as
+      | {
+          id: string;
+          code_hash: string | null;
+          attempts: number;
+        }
+      | undefined;
+
+    if (!resetRow || resetRow.attempts >= 5) {
+      return res.status(400).json({
+        error: 'Código de recuperação inválido, expirado ou bloqueado por excesso de tentativas.',
+      });
+    }
+
+    db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE id = ?').run(resetRow.id);
+
+    if (!verifyRecoveryCode(code, resetRow.code_hash)) {
+      return res.status(400).json({ error: 'Código de recuperação incorreto.' });
+    }
+
+    const newHash = hashPassword(newPassword);
+    db.prepare('UPDATE users SET password_hash = ?, last_login_at = ? WHERE id = ?').run(
+      newHash,
+      nowIso,
+      user.id
+    );
+    db.prepare("UPDATE password_resets SET status = 'used', used_at = ? WHERE id = ?").run(
+      nowIso,
+      resetRow.id
+    );
+
+    recordLoginEvent({
+      userId: user.id,
+      username: user.username,
+      email: user.email,
+      method: 'Redefinição de Senha (Código)',
+      status: 'Sucesso',
+    });
+
+    const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as StoredUser;
+    setSessionCookie(req, res, updatedUser.id);
+
+    const savedSheet = getSavedSpreadsheetMeta();
+    return res.json({
+      user: toPublicUser(updatedUser),
+      syncedToSheets: false,
+      spreadsheetId: updatedUser.spreadsheet_id || savedSheet.spreadsheetId,
+      spreadsheetUrl: updatedUser.spreadsheet_url || savedSheet.spreadsheetUrl,
+    });
+  } catch (err: any) {
+    console.error('Erro em /api/auth/forgot-password/confirm:', err);
+    return res.status(500).json({ error: 'Erro ao redefinir senha com código.' });
+  }
+});
+
 app.post('/api/sheets/setup', async (req, res) => {
   if (!validateSameOriginRequest(req)) {
     return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
@@ -805,6 +1076,24 @@ app.get('/api/admin/overview', async (req, res) => {
       }
     }
 
+    const passwordResets = db
+      .prepare(
+        `SELECT id, user_id, username, email, status, expires_at, created_at
+         FROM password_resets
+         WHERE status IN ('pending', 'issued') AND expires_at > ?
+         ORDER BY datetime(created_at) DESC
+         LIMIT 25`
+      )
+      .all(new Date().toISOString()) as Array<{
+      id: string;
+      user_id: string;
+      username: string;
+      email: string;
+      status: string;
+      expires_at: string;
+      created_at: string;
+    }>;
+
     return res.json({
       stats: {
         totalUsers: allUsers.length,
@@ -823,6 +1112,15 @@ app.get('/api/admin/overview', async (req, res) => {
         status: l.status,
         createdAt: l.created_at,
       })),
+      passwordResets: passwordResets.map((r) => ({
+        id: r.id,
+        userId: r.user_id,
+        username: r.username,
+        email: r.email,
+        status: r.status,
+        expiresAt: r.expires_at,
+        createdAt: r.created_at,
+      })),
       spreadsheet: {
         spreadsheetId: admin.spreadsheet_id || savedSheet.spreadsheetId,
         spreadsheetUrl: admin.spreadsheet_url || savedSheet.spreadsheetUrl,
@@ -832,6 +1130,46 @@ app.get('/api/admin/overview', async (req, res) => {
   } catch (err: any) {
     console.error('Erro em /api/admin/overview:', err);
     return res.status(500).json({ error: err?.message || 'Erro ao carregar painel administrativo.' });
+  }
+});
+
+app.post('/api/admin/users/:id/recovery-code', (req, res) => {
+  if (!validateSameOriginRequest(req)) {
+    return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
+  }
+  const admin = requireAdminUser(req, res);
+  if (!admin) return;
+
+  try {
+    const targetId = String(req.params.id || '');
+    const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as StoredUser | undefined;
+    if (!target) {
+      return res.status(404).json({ error: 'Usuário não encontrado.' });
+    }
+
+    const code = generateRecoveryCode();
+    const codeHash = hashRecoveryCode(code);
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    db.prepare("DELETE FROM password_resets WHERE user_id = ? AND status IN ('pending', 'issued')").run(
+      target.id
+    );
+    db.prepare(
+      `INSERT INTO password_resets (id, user_id, username, email, code_hash, status, attempts, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 'issued', 0, ?, ?)`
+    ).run(crypto.randomUUID(), target.id, target.username, target.email, codeHash, expiresAt, nowIso);
+
+    return res.json({
+      code,
+      expiresAt,
+      userId: target.id,
+      username: target.username,
+      email: target.email,
+    });
+  } catch (err: any) {
+    console.error('Erro em /api/admin/users/:id/recovery-code:', err);
+    return res.status(500).json({ error: 'Erro ao gerar código de recuperação.' });
   }
 });
 

@@ -273,6 +273,48 @@ export async function appendSheetUser(
   }
 }
 
+export async function updateSheetUserPasswordHash(
+  accessToken: string,
+  spreadsheetId: string,
+  email: string,
+  newPasswordHash: string
+): Promise<boolean> {
+  const range = encodeURIComponent(`${USERS_TAB}!A2:F`);
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}`,
+    accessToken
+  );
+
+  if (res.status === 401) {
+    throw new Error('GOOGLE_TOKEN_EXPIRED');
+  }
+  if (!res.ok) {
+    return false;
+  }
+
+  const data = await res.json();
+  const rows: string[][] = Array.isArray(data?.values) ? data.values : [];
+  const normalizedTarget = email.trim().toLowerCase();
+  const matchIdx = rows.findIndex(
+    (row) => Array.isArray(row) && String(row[2] || '').trim().toLowerCase() === normalizedTarget
+  );
+  if (matchIdx === -1) {
+    return false;
+  }
+
+  const sheetRowNumber = matchIdx + 2;
+  const cellRange = encodeURIComponent(`${USERS_TAB}!D${sheetRowNumber}`);
+  const updateRes = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${cellRange}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [[newPasswordHash]] }),
+    }
+  );
+  return updateRes.ok;
+}
+
 export async function appendSheetLogin(
   accessToken: string,
   spreadsheetId: string,

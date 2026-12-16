@@ -24,6 +24,7 @@ import {
   deleteUserAccount,
   fetchAdminOverview,
   getCachedGoogleToken,
+  issueUserRecoveryCode,
   PublicUser,
   setAdminCredentials,
   setupGoogleSpreadsheet,
@@ -70,6 +71,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   } | null>(null);
   const [isSettingUpSheet, setIsSettingUpSheet] = useState(false);
   const [copiedSheetLink, setCopiedSheetLink] = useState(false);
+  const [issuedCodeInfo, setIssuedCodeInfo] = useState<{
+    username: string;
+    email: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedRecoveryCode, setCopiedRecoveryCode] = useState(false);
 
   const loadOverview = async () => {
     setIsLoading(true);
@@ -93,6 +101,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setConfirmSyncSheetsToken(null);
     setConfirmSetupSheet(null);
     setCustomSheetInput('');
+    setIssuedCodeInfo(null);
     loadOverview();
   }, [isOpen, currentUser.username]);
 
@@ -268,6 +277,37 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       setTimeout(() => setCopiedSheetLink(false), 2500);
     } catch {
       setErrorMsg('Não foi possível copiar o link automaticamente.');
+    }
+  };
+
+  const handleIssueRecoveryCode = async (userId: string) => {
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setBusyUserId(userId);
+    try {
+      const res = await issueUserRecoveryCode(userId);
+      setIssuedCodeInfo({
+        username: res.username,
+        email: res.email,
+        code: res.code,
+        expiresAt: res.expiresAt,
+      });
+      setCopiedRecoveryCode(false);
+      loadOverview();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao gerar código de recuperação.');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleCopyRecoveryCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedRecoveryCode(true);
+      setTimeout(() => setCopiedRecoveryCode(false), 2500);
+    } catch {
+      setErrorMsg('Não foi possível copiar o código.');
     }
   };
 
@@ -511,6 +551,70 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
               )}
 
+              {issuedCodeInfo && (
+                <div className="rounded-xl border border-indigo-300 bg-indigo-50 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                      <KeyRound size={15} className="text-indigo-600" />
+                      <span>Código de recuperação para @{issuedCodeInfo.username}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIssuedCodeInfo(null)}
+                      className="text-indigo-400 hover:text-indigo-700 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 bg-white rounded-lg border border-indigo-200 px-3 py-2">
+                    <span className="flex-1 font-mono text-base font-extrabold tracking-widest text-indigo-700">
+                      {issuedCodeInfo.code}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyRecoveryCode(issuedCodeInfo.code)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[11px] font-bold cursor-pointer"
+                    >
+                      {copiedRecoveryCode ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedRecoveryCode ? 'Copiado!' : 'Copiar Código'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-indigo-800">
+                    Envie este código para {issuedCodeInfo.email}. Uso único, válido por 30 minutos.
+                  </p>
+                </div>
+              )}
+
+              {(overview?.passwordResets || []).some((r) => r.status === 'pending') && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3 space-y-2">
+                  <p className="text-xs font-bold text-amber-900">
+                    Solicitações pendentes de redefinição de senha
+                  </p>
+                  <div className="space-y-1.5">
+                    {(overview?.passwordResets || [])
+                      .filter((r) => r.status === 'pending')
+                      .map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex items-center justify-between gap-2 bg-white rounded-lg border border-amber-200 px-2.5 py-1.5"
+                        >
+                          <span className="text-[11px] font-semibold text-slate-800 truncate">
+                            @{r.username} ({r.email})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleIssueRecoveryCode(r.userId)}
+                            disabled={busyUserId === r.userId}
+                            className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            Gerar Código
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
               {/* Confirm Sync Modal */}
               {confirmSyncSheetsToken && (
                 <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-2.5">
@@ -649,9 +753,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           <p className="text-[11px] text-slate-500 truncate">{u.email}</p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                           {u.id !== currentUser.id && (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => handleIssueRecoveryCode(u.id)}
+                                disabled={busyUserId === u.id}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-bold text-indigo-700 cursor-pointer disabled:opacity-50"
+                                title="Gerar código para redefinir senha deste usuário"
+                              >
+                                <KeyRound size={12} />
+                                <span>Código Senha</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleToggleRole(u)}

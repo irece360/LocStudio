@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle2,
-  ExternalLink,
+  ArrowLeft,
   Eye,
   EyeOff,
-  FileSpreadsheet,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
@@ -17,17 +16,19 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   AuthActionResult,
   CaptchaChallenge,
+  confirmPasswordResetWithCode,
   connectGoogleWorkspace,
   fetchCaptchaChallenge,
-  getCachedGoogleEmail,
   getCachedGoogleToken,
   loginAccount,
   loginWithGoogleAccount,
   registerAccount,
-  setupGoogleSpreadsheet,
+  requestPasswordResetCode,
+  resetPasswordWithGoogle,
 } from '../services/googleAuthClient';
 
 export type AuthModalMode = 'login' | 'register';
+type AuthViewMode = AuthModalMode | 'forgot';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -37,103 +38,83 @@ interface AuthModalProps {
   spreadsheetUrl?: string | null;
   onSpreadsheetCreated?: (info: { spreadsheetId: string; spreadsheetUrl: string }) => void;
   onClose: () => void;
-  onSuccess: (result: AuthActionResult, mode: AuthModalMode | 'google') => void;
+  onSuccess: (result: AuthActionResult, mode: AuthModalMode | 'google' | 'reset') => void;
 }
-
-type PendingSheetConfirmation =
-  | {
-      kind: 'register';
-      username: string;
-      email: string;
-      password: string;
-      captchaInput: string;
-      captchaToken: string;
-      googleToken: string;
-      googleEmail: string | null;
-    }
-  | {
-      kind: 'login';
-      identifier: string;
-      password: string;
-      captchaInput: string;
-      captchaToken: string;
-      googleToken: string;
-      googleEmail: string | null;
-    }
-  | {
-      kind: 'google-signin';
-      captchaInput?: string;
-      captchaToken?: string;
-      googleToken: string;
-      googleEmail: string | null;
-    }
-  | {
-      kind: 'setup-sheet';
-      googleToken: string;
-      googleEmail: string | null;
-    };
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   initialMode,
   contextMessage,
   spreadsheetId,
-  spreadsheetUrl,
-  onSpreadsheetCreated,
   onClose,
   onSuccess,
 }) => {
-  const [mode, setMode] = useState<AuthModalMode>(initialMode);
+  const [mode, setMode] = useState<AuthViewMode>(initialMode);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  const [resetMethod, setResetMethod] = useState<'google' | 'code'>('google');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [resetRequestNotice, setResetRequestNotice] = useState<string | null>(null);
+  const [isRequestingCode, setIsRequestingCode] = useState(false);
 
   const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
   const [captchaInput, setCaptchaInput] = useState('');
   const [isLoadingCaptcha, setIsLoadingCaptcha] = useState(false);
 
-  const [googleEmail, setGoogleEmail] = useState<string | null>(getCachedGoogleEmail());
-  const [hasGoogleToken, setHasGoogleToken] = useState<boolean>(Boolean(getCachedGoogleToken()));
-
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [localSheetUrl, setLocalSheetUrl] = useState<string | null>(spreadsheetUrl || null);
-  const [sheetSetupSuccess, setSheetSetupSuccess] = useState<string | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingSheetConfirmation | null>(null);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
   const captchaInputRef = useRef<HTMLInputElement | null>(null);
+  const captchaReqIdRef = useRef(0);
 
-  const loadCaptcha = async () => {
+  const loadCaptcha = async (retries = 2) => {
+    const reqId = ++captchaReqIdRef.current;
     setIsLoadingCaptcha(true);
-    try {
-      const challenge = await fetchCaptchaChallenge();
-      setCaptcha(challenge);
-      setCaptchaInput('');
-    } catch {
-      setErrorMsg('Não foi possível carregar o CAPTCHA. Tente atualizar.');
-    } finally {
+    setCaptchaError(null);
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const challenge = await fetchCaptchaChallenge();
+        if (reqId !== captchaReqIdRef.current) return;
+        setCaptcha(challenge);
+        setCaptchaInput('');
+        setCaptchaError(null);
+        setIsLoadingCaptcha(false);
+        return;
+      } catch {
+        if (reqId !== captchaReqIdRef.current) return;
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          continue;
+        }
+      }
+    }
+
+    if (reqId === captchaReqIdRef.current) {
+      setCaptcha(null);
+      setCaptchaError('Não foi possível carregar o CAPTCHA.');
       setIsLoadingCaptcha(false);
     }
   };
 
   useEffect(() => {
-    setLocalSheetUrl(spreadsheetUrl || null);
-  }, [spreadsheetUrl]);
-
-  useEffect(() => {
     if (!isOpen) return;
     setMode(initialMode);
     setErrorMsg(null);
-    setSheetSetupSuccess(null);
-    setPendingConfirm(null);
+    setCaptchaError(null);
+    setResetRequestNotice(null);
     setPassword('');
-    setLocalSheetUrl(spreadsheetUrl || null);
-    setHasGoogleToken(Boolean(getCachedGoogleToken()));
-    setGoogleEmail(getCachedGoogleEmail());
+    setConfirmPassword('');
+    setRecoveryCode('');
+    setResetMethod('google');
     loadCaptcha();
-  }, [isOpen, initialMode, spreadsheetUrl]);
+  }, [isOpen, initialMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -146,41 +127,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, isSubmitting, onClose]);
 
-  const switchMode = (nextMode: AuthModalMode) => {
+  const switchMode = (nextMode: AuthViewMode) => {
     setMode(nextMode);
     setErrorMsg(null);
-    setPendingConfirm(null);
+    setResetRequestNotice(null);
+    setPassword('');
+    setConfirmPassword('');
     loadCaptcha();
-  };
-
-  const handleSetupSpreadsheetRequest = async () => {
-    setErrorMsg(null);
-    setSheetSetupSuccess(null);
-    setIsConnectingGoogle(true);
-    try {
-      let token = getCachedGoogleToken();
-      let gEmail = getCachedGoogleEmail();
-      if (!token) {
-        const res = await connectGoogleWorkspace();
-        token = res.accessToken;
-        gEmail = res.email;
-        setHasGoogleToken(true);
-        setGoogleEmail(gEmail);
-      }
-      setPendingConfirm({
-        kind: 'setup-sheet',
-        googleToken: token,
-        googleEmail: gEmail,
-      });
-    } catch (err: any) {
-      setErrorMsg(
-        err?.message?.includes('popup')
-          ? 'Permita janelas pop-up no navegador para conectar sua conta Google.'
-          : err?.message || 'Conexão com o Google Sheets cancelada.'
-      );
-    } finally {
-      setIsConnectingGoogle(false);
-    }
   };
 
   const handleDirectGoogleSignIn = async () => {
@@ -194,35 +147,146 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setIsConnectingGoogle(true);
     try {
       let token = getCachedGoogleToken();
-      let gEmail = getCachedGoogleEmail();
       if (!token) {
         const res = await connectGoogleWorkspace();
         token = res.accessToken;
-        gEmail = res.email;
-        setHasGoogleToken(true);
-        setGoogleEmail(gEmail);
       }
 
-      setPendingConfirm({
-        kind: 'google-signin',
+      const result = await loginWithGoogleAccount({
+        googleToken: token,
         captchaInput: captchaInput.trim(),
         captchaToken: captcha.captchaToken,
-        googleToken: token,
-        googleEmail: gEmail,
       });
+      onSuccess(result, 'google');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Não foi possível autenticar com o Google.');
+      setErrorMsg(
+        err?.message?.includes('popup')
+          ? 'Permita janelas pop-up no navegador para entrar com sua conta Google.'
+          : err?.message || 'Não foi possível autenticar com o Google.'
+      );
+      loadCaptcha();
     } finally {
       setIsConnectingGoogle(false);
+    }
+  };
+
+  const handleRequestAdminResetCode = async () => {
+    setErrorMsg(null);
+    setResetRequestNotice(null);
+
+    const trimmedIdentifier = identifier.trim();
+    if (!trimmedIdentifier) {
+      setErrorMsg('Informe seu nome de usuário ou e-mail para solicitar um código.');
+      return;
+    }
+    if (!captcha?.captchaToken || captchaInput.trim().length !== 5) {
+      setErrorMsg('Digite os 5 caracteres do CAPTCHA antes de solicitar o código.');
+      captchaInputRef.current?.focus();
+      return;
+    }
+
+    setIsRequestingCode(true);
+    try {
+      const res = await requestPasswordResetCode({
+        identifier: trimmedIdentifier,
+        captchaInput: captchaInput.trim(),
+        captchaToken: captcha.captchaToken,
+      });
+      setResetRequestNotice(res.message);
+      loadCaptcha();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível solicitar o código.');
+      loadCaptcha();
+    } finally {
+      setIsRequestingCode(false);
     }
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setResetRequestNotice(null);
 
     if (!captcha?.captchaToken || captchaInput.trim().length !== 5) {
       setErrorMsg('Digite os 5 caracteres do CAPTCHA de verificação.');
+      return;
+    }
+
+    if (mode === 'forgot') {
+      const trimmedIdentifier = identifier.trim();
+      if (!trimmedIdentifier) {
+        setErrorMsg('Informe seu nome de usuário ou e-mail.');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg('A nova senha deve conter pelo menos 6 caracteres.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('A confirmação de senha não confere.');
+        return;
+      }
+
+      if (resetMethod === 'google') {
+        let token = getCachedGoogleToken();
+        if (!token) {
+          setIsConnectingGoogle(true);
+          try {
+            const connected = await connectGoogleWorkspace();
+            token = connected.accessToken;
+          } catch (err: any) {
+            setIsConnectingGoogle(false);
+            setErrorMsg(
+              err?.message?.includes('popup')
+                ? 'Permita janelas pop-up para confirmar sua conta Google.'
+                : err?.message || 'Verificação com Google cancelada.'
+            );
+            return;
+          }
+          setIsConnectingGoogle(false);
+        }
+
+        setIsSubmitting(true);
+        try {
+          const result = await resetPasswordWithGoogle({
+            identifier: trimmedIdentifier,
+            newPassword: password,
+            captchaInput: captchaInput.trim(),
+            captchaToken: captcha.captchaToken,
+            googleToken: token,
+          });
+          onSuccess(result, 'reset');
+        } catch (err: any) {
+          setErrorMsg(err?.message || 'Não foi possível redefinir a senha.');
+          loadCaptcha();
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
+
+      const trimmedCode = recoveryCode.trim().toUpperCase();
+      if (trimmedCode.length !== 8) {
+        setErrorMsg('Informe o código de recuperação de 8 caracteres.');
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
+        const result = await confirmPasswordResetWithCode({
+          identifier: trimmedIdentifier,
+          code: trimmedCode,
+          newPassword: password,
+          captchaInput: captchaInput.trim(),
+          captchaToken: captcha.captchaToken,
+        });
+        onSuccess(result, 'reset');
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Não foi possível redefinir a senha.');
+        loadCaptcha();
+      } finally {
+        setIsSubmitting(false);
+      }
       return;
     }
 
@@ -245,39 +309,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
 
-      let token = getCachedGoogleToken();
-      let gEmail = getCachedGoogleEmail();
-
-      if (!token) {
-        setIsConnectingGoogle(true);
-        try {
-          const connected = await connectGoogleWorkspace();
-          token = connected.accessToken;
-          gEmail = connected.email;
-          setHasGoogleToken(true);
-          setGoogleEmail(gEmail);
-        } catch (err: any) {
-          setIsConnectingGoogle(false);
-          setErrorMsg(
-            err?.message?.includes('popup-closed-by-user')
-              ? 'Conecte sua conta Google para salvar seu cadastro na planilha do Google Sheets.'
-              : err?.message || 'Falha ao autorizar o Google Sheets. Tente novamente.'
-          );
-          return;
-        }
-        setIsConnectingGoogle(false);
+      const token = getCachedGoogleToken();
+      setIsSubmitting(true);
+      try {
+        const result = await registerAccount({
+          username: trimmedUser,
+          email: trimmedEmail,
+          password,
+          captchaInput: captchaInput.trim(),
+          captchaToken: captcha.captchaToken,
+          googleToken: token,
+          spreadsheetId,
+        });
+        onSuccess(result, 'register');
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Não foi possível concluir o cadastro.');
+        loadCaptcha();
+      } finally {
+        setIsSubmitting(false);
       }
-
-      setPendingConfirm({
-        kind: 'register',
-        username: trimmedUser,
-        email: trimmedEmail,
-        password,
-        captchaInput: captchaInput.trim(),
-        captchaToken: captcha.captchaToken,
-        googleToken: token,
-        googleEmail: gEmail,
-      });
       return;
     }
 
@@ -288,39 +338,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    let token = getCachedGoogleToken();
-    let gEmail = getCachedGoogleEmail();
-
-    if (!token) {
-      setIsConnectingGoogle(true);
-      try {
-        const connected = await connectGoogleWorkspace();
-        token = connected.accessToken;
-        gEmail = connected.email;
-        setHasGoogleToken(true);
-        setGoogleEmail(gEmail);
-      } catch {
-        // Allow local login fallback if user cancels Google popup, or let them retry
-        token = null;
-      } finally {
-        setIsConnectingGoogle(false);
-      }
-    }
-
-    if (token) {
-      setPendingConfirm({
-        kind: 'login',
-        identifier: trimmedIdentifier,
-        password,
-        captchaInput: captchaInput.trim(),
-        captchaToken: captcha.captchaToken,
-        googleToken: token,
-        googleEmail: gEmail,
-      });
-      return;
-    }
-
-    // Direct local verification when Google Sheets wasn't connected
+    const token = getCachedGoogleToken();
     setIsSubmitting(true);
     try {
       const result = await loginAccount({
@@ -328,6 +346,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         password,
         captchaInput: captchaInput.trim(),
         captchaToken: captcha.captchaToken,
+        googleToken: token,
         spreadsheetId,
       });
       onSuccess(result, 'login');
@@ -338,67 +357,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setIsSubmitting(false);
     }
   };
-
-  const handleConfirmSheetWrite = async () => {
-    if (!pendingConfirm) return;
-    setErrorMsg(null);
-    setIsSubmitting(true);
-
-    try {
-      if (pendingConfirm.kind === 'setup-sheet') {
-        const res = await setupGoogleSpreadsheet(pendingConfirm.googleToken, spreadsheetId);
-        setLocalSheetUrl(res.spreadsheetUrl);
-        setSheetSetupSuccess('Planilha "LocStudio AI - Usuários e Logins" pronta no seu Google Drive.');
-        onSpreadsheetCreated?.({
-          spreadsheetId: res.spreadsheetId,
-          spreadsheetUrl: res.spreadsheetUrl,
-        });
-        setPendingConfirm(null);
-      } else if (pendingConfirm.kind === 'register') {
-        const result = await registerAccount({
-          username: pendingConfirm.username,
-          email: pendingConfirm.email,
-          password: pendingConfirm.password,
-          captchaInput: pendingConfirm.captchaInput,
-          captchaToken: pendingConfirm.captchaToken,
-          googleToken: pendingConfirm.googleToken,
-          spreadsheetId,
-        });
-        setPendingConfirm(null);
-        onSuccess(result, 'register');
-      } else if (pendingConfirm.kind === 'login') {
-        const result = await loginAccount({
-          identifier: pendingConfirm.identifier,
-          password: pendingConfirm.password,
-          captchaInput: pendingConfirm.captchaInput,
-          captchaToken: pendingConfirm.captchaToken,
-          googleToken: pendingConfirm.googleToken,
-          spreadsheetId,
-        });
-        setPendingConfirm(null);
-        onSuccess(result, 'login');
-      } else {
-        const result = await loginWithGoogleAccount({
-          googleToken: pendingConfirm.googleToken,
-          captchaInput: pendingConfirm.captchaInput,
-          captchaToken: pendingConfirm.captchaToken,
-        });
-        setPendingConfirm(null);
-        onSuccess(result, 'google');
-      }
-    } catch (err: any) {
-      setPendingConfirm(null);
-      if (err?.code === 'GOOGLE_TOKEN_EXPIRED') {
-        setHasGoogleToken(false);
-      }
-      setErrorMsg(err?.message || 'Erro ao salvar e autenticar no Google Sheets.');
-      loadCaptcha();
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const effectiveSpreadsheetUrl = localSheetUrl || spreadsheetUrl || null;
 
   return (
     <AnimatePresence>
@@ -429,12 +387,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="bg-slate-950 text-white px-5 py-4 flex items-center justify-between gap-3">
               <div>
                 <h2 id="auth-modal-title" className="text-base sm:text-lg font-bold tracking-tight">
-                  {mode === 'login' ? 'Entrar no LocStudio AI' : 'Criar Conta no LocStudio AI'}
+                  {mode === 'login'
+                    ? 'Entrar no LocStudio AI'
+                    : mode === 'register'
+                    ? 'Criar Conta no LocStudio AI'
+                    : 'Redefinir Senha'}
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
                   {mode === 'login'
-                    ? 'Acesse todas as vozes, nuances e histórico permanente.'
-                    : 'Cadastre-se gratuitamente com armazenamento no Google Sheets.'}
+                    ? 'Entre para acessar mais recursos.'
+                    : mode === 'register'
+                    ? 'Cadastre-se gratuitamente para ter acesso a mais recursos.'
+                    : 'Confirme sua identidade para criar uma nova senha de acesso.'}
                 </p>
               </div>
               <button
@@ -448,33 +412,48 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             </div>
 
-            {/* Tabs */}
-            <div className="grid grid-cols-2 bg-slate-100 p-1 mx-5 mt-4 rounded-xl border border-slate-200/80">
-              <button
-                type="button"
-                onClick={() => switchMode('login')}
-                disabled={isSubmitting}
-                className={`py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
-                  mode === 'login'
-                    ? 'bg-white text-indigo-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Entrar (Login)
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode('register')}
-                disabled={isSubmitting}
-                className={`py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
-                  mode === 'register'
-                    ? 'bg-white text-indigo-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Cadastrar
-              </button>
-            </div>
+            {/* Tabs or Back to Login */}
+            {mode === 'forgot' ? (
+              <div className="px-5 pt-4 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer disabled:opacity-50"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Voltar para Login</span>
+                </button>
+                <span className="text-[11px] font-semibold text-slate-400">Recuperação de conta</span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 bg-slate-100 p-1 mx-5 mt-4 rounded-xl border border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  disabled={isSubmitting}
+                  className={`py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Entrar (Login)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('register')}
+                  disabled={isSubmitting}
+                  className={`py-2 text-xs sm:text-sm font-bold rounded-lg transition-all cursor-pointer ${
+                    mode === 'register'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Cadastrar
+                </button>
+              </div>
+            )}
 
             <div className="p-5 space-y-4">
               {contextMessage && (
@@ -489,131 +468,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               )}
 
-              {sheetSetupSuccess && (
+              {resetRequestNotice && (
                 <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium leading-relaxed">
-                  {sheetSetupSuccess}
+                  {resetRequestNotice}
                 </div>
               )}
 
-              {/* Explicit Confirmation Step for Google Sheets Write */}
-              {pendingConfirm ? (
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3">
-                  <div className="flex items-start gap-2.5">
-                    <FileSpreadsheet className="text-emerald-600 shrink-0 mt-0.5" size={20} />
-                    <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {pendingConfirm.kind === 'setup-sheet'
-                          ? 'Confirmar criação/localização da planilha'
-                          : 'Confirmar gravação no Google Sheets'}
-                      </h3>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        {pendingConfirm.kind === 'setup-sheet'
-                          ? 'Confirmar criação/localização da planilha "LocStudio AI - Usuários e Logins" com as abas "Cadastros" e "Logins" no seu Google Drive?'
-                          : pendingConfirm.kind === 'register'
-                          ? 'Deseja criar ou atualizar a planilha "LocStudio AI - Usuários e Logins" no seu Google Drive para salvar seu cadastro na aba "Cadastros" e registrar seu login na aba "Logins"?'
-                          : 'Deseja consultar a aba "Cadastros" e registrar este acesso na aba "Logins" da planilha "LocStudio AI - Usuários e Logins" no seu Google Sheets?'}
-                      </p>
-                      {pendingConfirm.googleEmail && (
-                        <p className="text-[11px] font-semibold text-emerald-700">
-                          Conta Google autorizada: {pendingConfirm.googleEmail}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setPendingConfirm(null)}
-                      disabled={isSubmitting}
-                      className="flex-1 py-2.5 px-3 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmSheetWrite}
-                      disabled={isSubmitting}
-                      className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
-                    >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 size={14} className="animate-spin" />
-                          <span>Salvando...</span>
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={14} />
-                          <span>
-                            {pendingConfirm.kind === 'setup-sheet'
-                              ? 'Confirmar Planilha'
-                              : 'Confirmar e Salvar'}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Google Sheets Connection Banner + Direct Sheet Link / Creator */}
-                  <div className="rounded-xl bg-slate-50 border border-slate-200/90 p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileSpreadsheet
-                          size={16}
-                          className={
-                            effectiveSpreadsheetUrl || hasGoogleToken
-                              ? 'text-emerald-600 shrink-0'
-                              : 'text-slate-500 shrink-0'
-                          }
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-800 truncate">
-                            {effectiveSpreadsheetUrl
-                              ? 'Planilha Google Sheets vinculada'
-                              : hasGoogleToken
-                              ? 'Google Sheets conectado'
-                              : 'Integração Google Sheets'}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {hasGoogleToken && googleEmail
-                              ? googleEmail
-                              : 'Salve e reconheça usuários na sua planilha'}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {effectiveSpreadsheetUrl ? (
-                          <a
-                            href={effectiveSpreadsheetUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-[11px] font-bold text-white shadow-xs transition-colors"
-                          >
-                            <span>Abrir Planilha</span>
-                            <ExternalLink size={11} />
-                          </a>
-                        ) : (
+              {/* Credentials Form */}
+              <form onSubmit={handleSubmitForm} className="space-y-3.5">
+                    {mode === 'forgot' && (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl border border-slate-200">
                           <button
                             type="button"
-                            onClick={handleSetupSpreadsheetRequest}
-                            disabled={isConnectingGoogle || isSubmitting}
-                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-700 shrink-0 cursor-pointer disabled:opacity-50"
+                            onClick={() => {
+                              setResetMethod('google');
+                              setErrorMsg(null);
+                              setResetRequestNotice(null);
+                            }}
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                              resetMethod === 'google'
+                                ? 'bg-white text-indigo-700 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
                           >
-                            {isConnectingGoogle
-                              ? 'Conectando...'
-                              : hasGoogleToken
-                              ? 'Criar Planilha Agora'
-                              : 'Conectar / Criar Planilha'}
+                            Via Conta Google
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetMethod('code');
+                              setErrorMsg(null);
+                              setResetRequestNotice(null);
+                            }}
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                              resetMethod === 'code'
+                                ? 'bg-white text-indigo-700 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Usar Código
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          {resetMethod === 'google'
+                            ? 'Confirme que você é o dono do e-mail conectando a mesma conta Google do cadastro.'
+                            : 'Informe o código de 8 caracteres fornecido pelo administrador ou solicite um abaixo.'}
+                        </p>
                       </div>
-                    </div>
-                  </div>
+                    )}
 
-                  {/* Credentials Form */}
-                  <form onSubmit={handleSubmitForm} className="space-y-3.5">
                     {mode === 'register' ? (
                       <>
                         <div>
@@ -693,13 +597,61 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                     )}
 
+                    {mode === 'forgot' && resetMethod === 'code' && (
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label
+                            htmlFor="recovery-code-input"
+                            className="block text-xs font-bold text-slate-700"
+                          >
+                            Código de Recuperação
+                          </label>
+                          <button
+                            type="button"
+                            onClick={handleRequestAdminResetCode}
+                            disabled={isRequestingCode || isSubmitting}
+                            className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer disabled:opacity-50"
+                          >
+                            {isRequestingCode ? 'Solicitando...' : 'Solicitar código'}
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <KeyRound
+                            size={15}
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                          />
+                          <input
+                            id="recovery-code-input"
+                            type="text"
+                            value={recoveryCode}
+                            onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
+                            maxLength={8}
+                            placeholder="Código de 8 caracteres"
+                            required
+                            className="w-full pl-9 pr-3 py-2.5 text-sm font-mono font-bold tracking-wider uppercase bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div>
-                      <label
-                        htmlFor="auth-password"
-                        className="block text-xs font-bold text-slate-700 mb-1"
-                      >
-                        Senha
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor="auth-password"
+                          className="block text-xs font-bold text-slate-700"
+                        >
+                          {mode === 'forgot' ? 'Nova Senha' : 'Senha'}
+                        </label>
+                        {mode === 'login' && (
+                          <button
+                            type="button"
+                            onClick={() => switchMode('forgot')}
+                            className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                          >
+                            Esqueci minha senha
+                          </button>
+                        )}
+                      </div>
                       <div className="relative">
                         <Lock
                           size={15}
@@ -710,8 +662,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           type={showPassword ? 'text' : 'password'}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
-                          placeholder={mode === 'register' ? 'Mínimo 6 caracteres' : 'Sua senha'}
-                          autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                          placeholder={
+                            mode === 'register' || mode === 'forgot'
+                              ? 'Mínimo 6 caracteres'
+                              : 'Sua senha'
+                          }
+                          autoComplete={
+                            mode === 'register' || mode === 'forgot'
+                              ? 'new-password'
+                              : 'current-password'
+                          }
                           required
                           className="w-full pl-9 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
                         />
@@ -726,6 +686,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                     </div>
 
+                    {mode === 'forgot' && (
+                      <div>
+                        <label
+                          htmlFor="confirm-new-password"
+                          className="block text-xs font-bold text-slate-700 mb-1"
+                        >
+                          Confirmar Nova Senha
+                        </label>
+                        <div className="relative">
+                          <Lock
+                            size={15}
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                          />
+                          <input
+                            id="confirm-new-password"
+                            type={showPassword ? 'text' : 'password'}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="Repita a nova senha"
+                            autoComplete="new-password"
+                            required
+                            className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     {/* Visual CAPTCHA Verification */}
                     <div className="rounded-xl bg-indigo-50/50 border border-indigo-200/80 p-3 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -735,7 +722,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={loadCaptcha}
+                          onClick={() => loadCaptcha()}
                           disabled={isLoadingCaptcha}
                           className="flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer disabled:opacity-50"
                           title="Gerar novo código"
@@ -747,10 +734,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                         <div className="h-[52px] w-full sm:w-[180px] shrink-0 bg-white rounded-lg border border-indigo-200 flex items-center justify-center overflow-hidden select-none">
-                          {captcha ? (
+                          {isLoadingCaptcha && !captcha ? (
+                            <Loader2 size={18} className="animate-spin text-indigo-500" />
+                          ) : captcha ? (
                             <svg
                               viewBox="0 0 180 52"
-                              className="w-full h-full"
+                              width="180"
+                              height="52"
+                              className="block w-full h-full"
                               role="img"
                               aria-label="Código CAPTCHA"
                             >
@@ -794,7 +785,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                               ))}
                             </svg>
                           ) : (
-                            <Loader2 size={18} className="animate-spin text-indigo-500" />
+                            <button
+                              type="button"
+                              onClick={() => loadCaptcha()}
+                              className="px-2 py-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
+                            >
+                              <RefreshCw size={12} />
+                              <span>{captchaError ? 'Tentar novamente' : 'Carregar CAPTCHA'}</span>
+                            </button>
                           )}
                         </div>
 
@@ -814,7 +812,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                     <button
                       type="submit"
-                      disabled={isSubmitting || isConnectingGoogle}
+                      disabled={isSubmitting || isConnectingGoogle || isRequestingCode}
                       className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer disabled:opacity-60"
                     >
                       {isSubmitting || isConnectingGoogle ? (
@@ -822,59 +820,67 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           <Loader2 size={16} className="animate-spin" />
                           <span>
                             {isConnectingGoogle
-                              ? 'Conectando ao Google Sheets...'
+                              ? 'Conectando...'
                               : mode === 'register'
                               ? 'Cadastrando...'
+                              : mode === 'forgot'
+                              ? 'Redefinindo...'
                               : 'Entrando...'}
                           </span>
                         </>
                       ) : (
                         <span>
                           {mode === 'register'
-                            ? 'Cadastrar e Salvar no Google Sheets'
+                            ? 'Cadastrar'
+                            : mode === 'forgot'
+                            ? resetMethod === 'google'
+                              ? 'Verificar Google e Redefinir Senha'
+                              : 'Redefinir Senha'
                             : 'Entrar na Conta'}
                         </span>
                       )}
                     </button>
                   </form>
 
-                  {/* Official Sign in with Google button */}
-                  <div className="relative py-1 flex items-center justify-center">
-                    <div className="border-t border-slate-200 w-full" />
-                    <span className="bg-white px-2.5 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
-                      ou acesse direto com Google
-                    </span>
-                    <div className="border-t border-slate-200 w-full" />
-                  </div>
+                  {/* Official Sign in with Google button (Login & Register views) */}
+                  {mode !== 'forgot' && (
+                    <>
+                      <div className="relative py-1 flex items-center justify-center">
+                        <div className="border-t border-slate-200 w-full" />
+                        <span className="bg-white px-2.5 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
+                          ou acesse direto com Google
+                        </span>
+                        <div className="border-t border-slate-200 w-full" />
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={handleDirectGoogleSignIn}
-                    disabled={isSubmitting || isConnectingGoogle}
-                    className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold text-xs sm:text-sm shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60"
-                  >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                    <span>Sign in with Google</span>
-                  </button>
-                </>
-              )}
+                      <button
+                        type="button"
+                        onClick={handleDirectGoogleSignIn}
+                        disabled={isSubmitting || isConnectingGoogle}
+                        className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-semibold text-xs sm:text-sm shadow-xs transition-all active:scale-95 cursor-pointer disabled:opacity-60"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                          <path
+                            fill="#EA4335"
+                            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                          />
+                          <path
+                            fill="#4285F4"
+                            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                          />
+                        </svg>
+                        <span>Sign in with Google</span>
+                      </button>
+                    </>
+                  )}
             </div>
           </motion.div>
         </div>

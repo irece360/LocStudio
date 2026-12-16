@@ -189,7 +189,21 @@ export async function fetchSessionMe(): Promise<AuthSessionState> {
 }
 
 export async function fetchCaptchaChallenge(): Promise<CaptchaChallenge> {
-  return apiRequest<CaptchaChallenge>('/api/auth/captcha', { method: 'GET' });
+  const challenge = await apiRequest<CaptchaChallenge>(`/api/auth/captcha?_=${Date.now()}`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  if (
+    !challenge ||
+    typeof challenge.captchaToken !== 'string' ||
+    !Array.isArray(challenge.chars) ||
+    challenge.chars.length === 0 ||
+    !Array.isArray(challenge.lines) ||
+    !Array.isArray(challenge.dots)
+  ) {
+    throw new Error('Resposta inválida ao carregar CAPTCHA.');
+  }
+  return challenge;
 }
 
 export async function registerAccount(params: {
@@ -289,6 +303,16 @@ export interface AdminLoginLog {
   createdAt: string;
 }
 
+export interface AdminPasswordResetItem {
+  id: string;
+  userId: string;
+  username: string;
+  email: string;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface AdminOverviewData {
   stats: {
     totalUsers: number;
@@ -299,6 +323,7 @@ export interface AdminOverviewData {
   };
   users: PublicUser[];
   logs: AdminLoginLog[];
+  passwordResets?: AdminPasswordResetItem[];
   spreadsheet: {
     spreadsheetId: string | null;
     spreadsheetUrl: string | null;
@@ -338,6 +363,65 @@ export async function setAdminCredentials(params: {
   newPassword: string;
 }): Promise<{ user: PublicUser }> {
   return apiRequest<{ user: PublicUser }>('/api/admin/set-password', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function issueUserRecoveryCode(userId: string): Promise<{
+  code: string;
+  expiresAt: string;
+  userId: string;
+  username: string;
+  email: string;
+}> {
+  return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/recovery-code`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function resetPasswordWithGoogle(params: {
+  identifier: string;
+  newPassword: string;
+  captchaInput: string;
+  captchaToken: string;
+  googleToken: string;
+}): Promise<AuthActionResult> {
+  return apiRequest<AuthActionResult>(
+    '/api/auth/reset-password-google',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: params.identifier,
+        newPassword: params.newPassword,
+        captchaInput: params.captchaInput,
+        captchaToken: params.captchaToken,
+      }),
+    },
+    params.googleToken
+  );
+}
+
+export async function requestPasswordResetCode(params: {
+  identifier: string;
+  captchaInput: string;
+  captchaToken: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return apiRequest('/api/auth/forgot-password/request', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function confirmPasswordResetWithCode(params: {
+  identifier: string;
+  code: string;
+  newPassword: string;
+  captchaInput: string;
+  captchaToken: string;
+}): Promise<AuthActionResult> {
+  return apiRequest<AuthActionResult>('/api/auth/forgot-password/confirm', {
     method: 'POST',
     body: JSON.stringify(params),
   });
