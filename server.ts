@@ -86,7 +86,7 @@ const getGeminiClient = () => {
 
 // --- Auth & CAPTCHA Routes ---
 
-app.get('/api/auth/captcha', (_req, res) => {
+const handleServeCaptcha = (_req: express.Request, res: express.Response) => {
   try {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
@@ -96,10 +96,15 @@ app.get('/api/auth/captcha', (_req, res) => {
     console.error('Erro ao gerar CAPTCHA:', err);
     return res.status(500).json({ error: 'Falha ao gerar CAPTCHA.' });
   }
-});
+};
+
+app.get('/api/auth/captcha', handleServeCaptcha);
+app.all('/api/auth/challenge', handleServeCaptcha);
 
 app.get('/api/auth/me', (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
     const user = getAuthenticatedUserFromRequest(req);
     const guestUsed = getGuestGenerationsUsed(req);
     const savedSheet = getSavedSpreadsheetMeta();
@@ -110,6 +115,7 @@ app.get('/api/auth/me', (req, res) => {
         limit: GUEST_GENERATION_LIMIT,
       },
       spreadsheet: savedSheet,
+      captcha: user ? undefined : createCaptchaChallenge(),
     });
   } catch (err) {
     console.error('Erro em /api/auth/me:', err);
@@ -1418,6 +1424,11 @@ app.post('/api/generate-speech', async (req, res) => {
     const message = error?.message || 'Erro ao gerar áudio com o modelo Gemini.';
     return res.status(500).json({ error: message });
   }
+});
+
+// Ensure unknown /api/* paths return JSON 404 instead of SPA HTML
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'Rota de API não encontrada.' });
 });
 
 // Start Express + Vite

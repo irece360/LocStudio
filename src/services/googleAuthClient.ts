@@ -75,6 +75,7 @@ export interface AuthSessionState {
     spreadsheetId: string | null;
     spreadsheetUrl: string | null;
   };
+  captcha?: CaptchaChallenge;
 }
 
 export interface AuthActionResult {
@@ -188,32 +189,94 @@ export async function fetchSessionMe(): Promise<AuthSessionState> {
   return apiRequest<AuthSessionState>('/api/auth/me', { method: 'GET' });
 }
 
+function isValidCaptchaPayload(challenge: unknown): challenge is CaptchaChallenge {
+  if (!challenge || typeof challenge !== 'object') return false;
+  const c = challenge as CaptchaChallenge;
+  return (
+    typeof c.captchaToken === 'string' &&
+    c.captchaToken.length > 0 &&
+    Array.isArray(c.chars) &&
+    c.chars.length > 0 &&
+    Array.isArray(c.lines) &&
+    Array.isArray(c.dots)
+  );
+}
+
 export async function fetchCaptchaChallenge(): Promise<CaptchaChallenge> {
-  const res = await fetch(`/api/auth/captcha?_=${Date.now()}`, {
-    method: 'GET',
-    cache: 'no-store',
-    credentials: 'include',
-    headers: {
-      Accept: 'application/json',
+  const ts = Date.now();
+  const attempts: Array<{ url: string; init: RequestInit }> = [
+    {
+      url: `/api/auth/challenge?_=${ts}`,
+      init: {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      },
     },
-  });
+    {
+      url: `./api/auth/challenge?_=${ts}`,
+      init: {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      },
+    },
+    {
+      url: `/api/auth/captcha?_=${ts}`,
+      init: {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      },
+    },
+    {
+      url: '/api/auth/challenge',
+      init: {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      },
+    },
+  ];
 
-  if (!res.ok) {
-    throw new Error(`Falha ao carregar CAPTCHA (HTTP ${res.status}).`);
+  let lastReason = 'Não foi possível carregar o CAPTCHA.';
+
+  for (const attempt of attempts) {
+    try {
+      const res = await fetch(attempt.url, attempt.init);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (res.redirected || contentType.includes('text/html')) {
+        lastReason =
+          'A sessão da página bloqueou a verificação automática. Se estiver em uma janela incorporada, abra o app em uma nova aba.';
+        continue;
+      }
+
+      if (!res.ok) {
+        lastReason = `Erro ao carregar CAPTCHA (HTTP ${res.status}).`;
+        continue;
+      }
+
+      const challenge = await res.json();
+      if (isValidCaptchaPayload(challenge)) {
+        return challenge;
+      }
+      lastReason = 'Resposta inválida ao carregar CAPTCHA.';
+    } catch {
+      lastReason =
+        'Falha de conexão ao carregar CAPTCHA. Se estiver usando janela incorporada, tente abrir em uma nova aba.';
+    }
   }
 
-  const challenge = (await res.json()) as CaptchaChallenge;
-  if (
-    !challenge ||
-    typeof challenge.captchaToken !== 'string' ||
-    !Array.isArray(challenge.chars) ||
-    challenge.chars.length === 0 ||
-    !Array.isArray(challenge.lines) ||
-    !Array.isArray(challenge.dots)
-  ) {
-    throw new Error('Resposta inválida ao carregar CAPTCHA.');
-  }
-  return challenge;
+  throw new Error(lastReason);
 }
 
 export async function registerAccount(params: {

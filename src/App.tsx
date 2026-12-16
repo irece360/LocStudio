@@ -37,6 +37,7 @@ import { AuthModal, AuthModalMode } from './components/AuthModal';
 import { AdminPanelModal } from './components/AdminPanelModal';
 import {
   AuthActionResult,
+  CaptchaChallenge,
   connectGoogleWorkspace,
   fetchSessionMe,
   getCachedGoogleToken,
@@ -230,6 +231,7 @@ export default function App() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
+  const [preloadedCaptcha, setPreloadedCaptcha] = useState<CaptchaChallenge | null>(null);
   const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
   const [authBannerNotice, setAuthBannerNotice] = useState<string | null>(null);
   const [pendingSyncConfirmToken, setPendingSyncConfirmToken] = useState<string | null>(null);
@@ -266,6 +268,9 @@ export default function App() {
         if (!active) return;
         setCurrentUser(session.user);
         setGuestUsage(session.guestUsage || { used: 0, limit: GUEST_MAX_GENERATIONS });
+        if (session.captcha) {
+          setPreloadedCaptcha(session.captcha);
+        }
         setSpreadsheetMeta({
           spreadsheetId: session.user?.spreadsheetId || session.spreadsheet?.spreadsheetId || null,
           spreadsheetUrl: session.user?.spreadsheetUrl || session.spreadsheet?.spreadsheetUrl || null,
@@ -1910,6 +1915,8 @@ export default function App() {
         contextMessage={authContextMessage}
         spreadsheetId={spreadsheetMeta.spreadsheetId}
         spreadsheetUrl={spreadsheetMeta.spreadsheetUrl}
+        preloadedCaptcha={preloadedCaptcha}
+        onConsumePreloadedCaptcha={() => setPreloadedCaptcha(null)}
         onSpreadsheetCreated={(info) =>
           setSpreadsheetMeta({
             spreadsheetId: info.spreadsheetId,

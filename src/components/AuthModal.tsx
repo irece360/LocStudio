@@ -36,6 +36,8 @@ interface AuthModalProps {
   contextMessage?: string | null;
   spreadsheetId?: string | null;
   spreadsheetUrl?: string | null;
+  preloadedCaptcha?: CaptchaChallenge | null;
+  onConsumePreloadedCaptcha?: () => void;
   onSpreadsheetCreated?: (info: { spreadsheetId: string; spreadsheetUrl: string }) => void;
   onClose: () => void;
   onSuccess: (result: AuthActionResult, mode: AuthModalMode | 'google' | 'reset') => void;
@@ -46,6 +48,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialMode,
   contextMessage,
   spreadsheetId,
+  preloadedCaptcha,
+  onConsumePreloadedCaptcha,
   onClose,
   onSuccess,
 }) => {
@@ -73,12 +77,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const captchaInputRef = useRef<HTMLInputElement | null>(null);
   const captchaReqIdRef = useRef(0);
 
-  const loadCaptcha = async (retries = 3) => {
+  const loadCaptcha = async (retries = 2) => {
     const reqId = ++captchaReqIdRef.current;
     setIsLoadingCaptcha(true);
     setCaptchaError(null);
 
-    const backoffMs = [350, 700, 1200];
+    let lastMessage = 'Não foi possível carregar o CAPTCHA.';
+    const backoffMs = [400, 900];
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         const challenge = await fetchCaptchaChallenge();
@@ -88,10 +93,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setCaptchaError(null);
         setIsLoadingCaptcha(false);
         return;
-      } catch {
+      } catch (err: any) {
         if (reqId !== captchaReqIdRef.current) return;
+        if (err?.message) {
+          lastMessage = err.message;
+        }
         if (attempt < retries) {
-          const wait = backoffMs[attempt] ?? 1200;
+          const wait = backoffMs[attempt] ?? 900;
           await new Promise((resolve) => setTimeout(resolve, wait));
           continue;
         }
@@ -100,7 +108,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (reqId === captchaReqIdRef.current) {
       setCaptcha(null);
-      setCaptchaError('Não foi possível carregar o CAPTCHA.');
+      setCaptchaError(lastMessage);
       setIsLoadingCaptcha(false);
     }
   };
@@ -116,7 +124,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setRecoveryCode('');
     setResetMethod('google');
     if (initialMode === 'register') {
-      loadCaptcha();
+      if (preloadedCaptcha) {
+        captchaReqIdRef.current += 1;
+        setCaptcha(preloadedCaptcha);
+        setCaptchaInput('');
+        setCaptchaError(null);
+        setIsLoadingCaptcha(false);
+        onConsumePreloadedCaptcha?.();
+      } else {
+        loadCaptcha();
+      }
     }
   }, [isOpen, initialMode]);
 
@@ -138,7 +155,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setPassword('');
     setConfirmPassword('');
     if (nextMode === 'register') {
-      loadCaptcha();
+      if (preloadedCaptcha) {
+        captchaReqIdRef.current += 1;
+        setCaptcha(preloadedCaptcha);
+        setCaptchaInput('');
+        setCaptchaError(null);
+        setIsLoadingCaptcha(false);
+        onConsumePreloadedCaptcha?.();
+      } else if (!captcha) {
+        loadCaptcha();
+      }
     }
   };
 
@@ -807,6 +833,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                             className="flex-1 min-w-0 px-3 py-2.5 text-sm font-mono font-bold tracking-widest uppercase bg-white border border-indigo-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-center sm:text-left"
                           />
                         </div>
+                        {!captcha && captchaError && (
+                          <p className="text-[11px] font-medium text-rose-700 leading-snug">
+                            {captchaError}
+                          </p>
+                        )}
                       </div>
                     )}
 
