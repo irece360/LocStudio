@@ -297,15 +297,8 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
     const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
-    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
-    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
     const requestedSpreadsheetId =
       typeof req.body?.spreadsheetId === 'string' ? req.body.spreadsheetId.trim() : null;
-
-    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
-    if (!captchaResult.valid) {
-      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
-    }
 
     if (!rawIdentifier || !rawPassword) {
       return res.status(400).json({ error: 'Informe nome de usuário ou e-mail e a senha.' });
@@ -692,13 +685,6 @@ app.post('/api/auth/reset-password-google', async (req, res) => {
 
     const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
-    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
-
-    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
-    if (!captchaResult.valid) {
-      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
-    }
 
     if (!rawIdentifier) {
       return res.status(400).json({ error: 'Informe seu nome de usuário ou e-mail.' });
@@ -809,13 +795,6 @@ app.post('/api/auth/forgot-password/request', (req, res) => {
 
   try {
     const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
-    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
-    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
-
-    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
-    if (!captchaResult.valid) {
-      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
-    }
 
     if (!rawIdentifier) {
       return res.status(400).json({ error: 'Informe seu nome de usuário ou e-mail.' });
@@ -856,13 +835,6 @@ app.post('/api/auth/forgot-password/confirm', (req, res) => {
     const rawIdentifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-    const captchaInput = typeof req.body?.captchaInput === 'string' ? req.body.captchaInput : '';
-    const captchaToken = typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : '';
-
-    const captchaResult = verifyCaptchaChallenge(captchaInput, captchaToken);
-    if (!captchaResult.valid) {
-      return res.status(400).json({ error: captchaResult.reason || 'CAPTCHA inválido.' });
-    }
 
     if (!rawIdentifier || !code) {
       return res.status(400).json({ error: 'Informe o usuário/e-mail e o código de recuperação.' });

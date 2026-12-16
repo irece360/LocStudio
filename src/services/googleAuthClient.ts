@@ -235,8 +235,6 @@ export async function registerAccount(params: {
 export async function loginAccount(params: {
   identifier: string;
   password: string;
-  captchaInput: string;
-  captchaToken: string;
   googleToken?: string | null;
   spreadsheetId?: string | null;
 }): Promise<AuthActionResult> {
@@ -247,8 +245,6 @@ export async function loginAccount(params: {
       body: JSON.stringify({
         identifier: params.identifier,
         password: params.password,
-        captchaInput: params.captchaInput,
-        captchaToken: params.captchaToken,
         spreadsheetId: params.spreadsheetId || undefined,
       }),
     },
@@ -384,8 +380,6 @@ export async function issueUserRecoveryCode(userId: string): Promise<{
 export async function resetPasswordWithGoogle(params: {
   identifier: string;
   newPassword: string;
-  captchaInput: string;
-  captchaToken: string;
   googleToken: string;
 }): Promise<AuthActionResult> {
   return apiRequest<AuthActionResult>(
@@ -395,8 +389,6 @@ export async function resetPasswordWithGoogle(params: {
       body: JSON.stringify({
         identifier: params.identifier,
         newPassword: params.newPassword,
-        captchaInput: params.captchaInput,
-        captchaToken: params.captchaToken,
       }),
     },
     params.googleToken
@@ -405,8 +397,6 @@ export async function resetPasswordWithGoogle(params: {
 
 export async function requestPasswordResetCode(params: {
   identifier: string;
-  captchaInput: string;
-  captchaToken: string;
 }): Promise<{ ok: boolean; message: string }> {
   return apiRequest('/api/auth/forgot-password/request', {
     method: 'POST',
@@ -418,8 +408,6 @@ export async function confirmPasswordResetWithCode(params: {
   identifier: string;
   code: string;
   newPassword: string;
-  captchaInput: string;
-  captchaToken: string;
 }): Promise<AuthActionResult> {
   return apiRequest<AuthActionResult>('/api/auth/forgot-password/confirm', {
     method: 'POST',

@@ -113,7 +113,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setConfirmPassword('');
     setRecoveryCode('');
     setResetMethod('google');
-    loadCaptcha();
+    if (initialMode === 'register') {
+      loadCaptcha();
+    }
   }, [isOpen, initialMode]);
 
   useEffect(() => {
@@ -133,12 +135,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setResetRequestNotice(null);
     setPassword('');
     setConfirmPassword('');
-    loadCaptcha();
+    if (nextMode === 'register') {
+      loadCaptcha();
+    }
   };
 
   const handleDirectGoogleSignIn = async () => {
     setErrorMsg(null);
-    if (!captchaInput.trim() || !captcha?.captchaToken) {
+    if (mode === 'register' && (!captchaInput.trim() || !captcha?.captchaToken)) {
       setErrorMsg('Complete o código CAPTCHA antes de continuar com sua conta Google.');
       captchaInputRef.current?.focus();
       return;
@@ -152,11 +156,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         token = res.accessToken;
       }
 
-      const result = await loginWithGoogleAccount({
-        googleToken: token,
-        captchaInput: captchaInput.trim(),
-        captchaToken: captcha.captchaToken,
-      });
+      const result = await loginWithGoogleAccount(
+        mode === 'register'
+          ? {
+              googleToken: token,
+              captchaInput: captchaInput.trim(),
+              captchaToken: captcha?.captchaToken,
+            }
+          : {
+              googleToken: token,
+            }
+      );
       onSuccess(result, 'google');
     } catch (err: any) {
       setErrorMsg(
@@ -164,7 +174,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           ? 'Permita janelas pop-up no navegador para entrar com sua conta Google.'
           : err?.message || 'Não foi possível autenticar com o Google.'
       );
-      loadCaptcha();
+      if (mode === 'register') {
+        loadCaptcha();
+      }
     } finally {
       setIsConnectingGoogle(false);
     }
@@ -179,24 +191,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setErrorMsg('Informe seu nome de usuário ou e-mail para solicitar um código.');
       return;
     }
-    if (!captcha?.captchaToken || captchaInput.trim().length !== 5) {
-      setErrorMsg('Digite os 5 caracteres do CAPTCHA antes de solicitar o código.');
-      captchaInputRef.current?.focus();
-      return;
-    }
 
     setIsRequestingCode(true);
     try {
       const res = await requestPasswordResetCode({
         identifier: trimmedIdentifier,
-        captchaInput: captchaInput.trim(),
-        captchaToken: captcha.captchaToken,
       });
       setResetRequestNotice(res.message);
-      loadCaptcha();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Não foi possível solicitar o código.');
-      loadCaptcha();
     } finally {
       setIsRequestingCode(false);
     }
@@ -206,11 +209,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setResetRequestNotice(null);
-
-    if (!captcha?.captchaToken || captchaInput.trim().length !== 5) {
-      setErrorMsg('Digite os 5 caracteres do CAPTCHA de verificação.');
-      return;
-    }
 
     if (mode === 'forgot') {
       const trimmedIdentifier = identifier.trim();
@@ -251,14 +249,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           const result = await resetPasswordWithGoogle({
             identifier: trimmedIdentifier,
             newPassword: password,
-            captchaInput: captchaInput.trim(),
-            captchaToken: captcha.captchaToken,
             googleToken: token,
           });
           onSuccess(result, 'reset');
         } catch (err: any) {
           setErrorMsg(err?.message || 'Não foi possível redefinir a senha.');
-          loadCaptcha();
         } finally {
           setIsSubmitting(false);
         }
@@ -277,13 +272,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           identifier: trimmedIdentifier,
           code: trimmedCode,
           newPassword: password,
-          captchaInput: captchaInput.trim(),
-          captchaToken: captcha.captchaToken,
         });
         onSuccess(result, 'reset');
       } catch (err: any) {
         setErrorMsg(err?.message || 'Não foi possível redefinir a senha.');
-        loadCaptcha();
       } finally {
         setIsSubmitting(false);
       }
@@ -306,6 +298,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
       if (password.length < 6) {
         setErrorMsg('A senha deve conter pelo menos 6 caracteres.');
+        return;
+      }
+      if (!captcha?.captchaToken || captchaInput.trim().length !== 5) {
+        setErrorMsg('Digite os 5 caracteres do CAPTCHA de verificação.');
+        captchaInputRef.current?.focus();
         return;
       }
 
@@ -331,7 +328,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    // Login mode
+    // Login mode (no CAPTCHA required)
     const trimmedIdentifier = identifier.trim();
     if (!trimmedIdentifier || !password) {
       setErrorMsg('Informe seu nome de usuário ou e-mail e a sua senha.');
@@ -344,15 +341,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const result = await loginAccount({
         identifier: trimmedIdentifier,
         password,
-        captchaInput: captchaInput.trim(),
-        captchaToken: captcha.captchaToken,
         googleToken: token,
         spreadsheetId,
       });
       onSuccess(result, 'login');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Não foi possível fazer login.');
-      loadCaptcha();
     } finally {
       setIsSubmitting(false);
     }
@@ -713,102 +707,104 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                     )}
 
-                    {/* Visual CAPTCHA Verification */}
-                    <div className="rounded-xl bg-indigo-50/50 border border-indigo-200/80 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
-                          <ShieldCheck size={15} className="text-indigo-600" />
-                          <span>Verificação de Segurança (CAPTCHA)</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => loadCaptcha()}
-                          disabled={isLoadingCaptcha}
-                          className="flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer disabled:opacity-50"
-                          title="Gerar novo código"
-                        >
-                          <RefreshCw size={12} className={isLoadingCaptcha ? 'animate-spin' : ''} />
-                          <span>Novo código</span>
-                        </button>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                        <div className="h-[52px] w-full sm:w-[180px] shrink-0 bg-white rounded-lg border border-indigo-200 flex items-center justify-center overflow-hidden select-none">
-                          {isLoadingCaptcha && !captcha ? (
-                            <Loader2 size={18} className="animate-spin text-indigo-500" />
-                          ) : captcha ? (
-                            <svg
-                              viewBox="0 0 180 52"
-                              width="180"
-                              height="52"
-                              className="block w-full h-full"
-                              role="img"
-                              aria-label="Código CAPTCHA"
-                            >
-                              <rect width="180" height="52" fill="#f8fafc" />
-                              {captcha.lines.map((line, i) => (
-                                <line
-                                  key={`l-${i}`}
-                                  x1={line.x1}
-                                  y1={line.y1}
-                                  x2={line.x2}
-                                  y2={line.y2}
-                                  stroke={line.color}
-                                  strokeWidth="1.2"
-                                  strokeOpacity="0.35"
-                                />
-                              ))}
-                              {captcha.dots.map((dot, i) => (
-                                <circle
-                                  key={`d-${i}`}
-                                  cx={dot.cx}
-                                  cy={dot.cy}
-                                  r={dot.r}
-                                  fill={dot.color}
-                                  fillOpacity="0.28"
-                                />
-                              ))}
-                              {captcha.chars.map((item, i) => (
-                                <text
-                                  key={`c-${i}`}
-                                  x={item.x}
-                                  y={item.y}
-                                  fill={item.color}
-                                  fontSize="24"
-                                  fontWeight="800"
-                                  fontFamily="monospace"
-                                  textAnchor="middle"
-                                  transform={`rotate(${item.rotate} ${item.x} ${item.y})`}
-                                >
-                                  {item.char}
-                                </text>
-                              ))}
-                            </svg>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => loadCaptcha()}
-                              className="px-2 py-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
-                            >
-                              <RefreshCw size={12} />
-                              <span>{captchaError ? 'Tentar novamente' : 'Carregar CAPTCHA'}</span>
-                            </button>
-                          )}
+                    {/* Visual CAPTCHA Verification (Registration only) */}
+                    {mode === 'register' && (
+                      <div className="rounded-xl bg-indigo-50/50 border border-indigo-200/80 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                            <ShieldCheck size={15} className="text-indigo-600" />
+                            <span>Verificação de Segurança (CAPTCHA)</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => loadCaptcha()}
+                            disabled={isLoadingCaptcha}
+                            className="flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer disabled:opacity-50"
+                            title="Gerar novo código"
+                          >
+                            <RefreshCw size={12} className={isLoadingCaptcha ? 'animate-spin' : ''} />
+                            <span>Novo código</span>
+                          </button>
                         </div>
 
-                        <input
-                          ref={captchaInputRef}
-                          type="text"
-                          value={captchaInput}
-                          onChange={(e) => setCaptchaInput(e.target.value.toUpperCase())}
-                          maxLength={5}
-                          placeholder="Digite os 5 dígitos"
-                          aria-label="Digite o código CAPTCHA"
-                          required
-                          className="flex-1 min-w-0 px-3 py-2.5 text-sm font-mono font-bold tracking-widest uppercase bg-white border border-indigo-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-center sm:text-left"
-                        />
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                          <div className="h-[52px] w-full sm:w-[180px] shrink-0 bg-white rounded-lg border border-indigo-200 flex items-center justify-center overflow-hidden select-none">
+                            {isLoadingCaptcha && !captcha ? (
+                              <Loader2 size={18} className="animate-spin text-indigo-500" />
+                            ) : captcha ? (
+                              <svg
+                                viewBox="0 0 180 52"
+                                width="180"
+                                height="52"
+                                className="block w-full h-full"
+                                role="img"
+                                aria-label="Código CAPTCHA"
+                              >
+                                <rect width="180" height="52" fill="#f8fafc" />
+                                {captcha.lines.map((line, i) => (
+                                  <line
+                                    key={`l-${i}`}
+                                    x1={line.x1}
+                                    y1={line.y1}
+                                    x2={line.x2}
+                                    y2={line.y2}
+                                    stroke={line.color}
+                                    strokeWidth="1.2"
+                                    strokeOpacity="0.35"
+                                  />
+                                ))}
+                                {captcha.dots.map((dot, i) => (
+                                  <circle
+                                    key={`d-${i}`}
+                                    cx={dot.cx}
+                                    cy={dot.cy}
+                                    r={dot.r}
+                                    fill={dot.color}
+                                    fillOpacity="0.28"
+                                  />
+                                ))}
+                                {captcha.chars.map((item, i) => (
+                                  <text
+                                    key={`c-${i}`}
+                                    x={item.x}
+                                    y={item.y}
+                                    fill={item.color}
+                                    fontSize="24"
+                                    fontWeight="800"
+                                    fontFamily="monospace"
+                                    textAnchor="middle"
+                                    transform={`rotate(${item.rotate} ${item.x} ${item.y})`}
+                                  >
+                                    {item.char}
+                                  </text>
+                                ))}
+                              </svg>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => loadCaptcha()}
+                                className="px-2 py-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 flex items-center gap-1 cursor-pointer"
+                              >
+                                <RefreshCw size={12} />
+                                <span>{captchaError ? 'Tentar novamente' : 'Carregar CAPTCHA'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <input
+                            ref={captchaInputRef}
+                            type="text"
+                            value={captchaInput}
+                            onChange={(e) => setCaptchaInput(e.target.value.toUpperCase())}
+                            maxLength={5}
+                            placeholder="Digite os 5 dígitos"
+                            aria-label="Digite o código CAPTCHA"
+                            required
+                            className="flex-1 min-w-0 px-3 py-2.5 text-sm font-mono font-bold tracking-widest uppercase bg-white border border-indigo-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none text-center sm:text-left"
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <button
                       type="submit"
