@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -143,6 +147,134 @@ export async function signOutGoogleWorkspace(): Promise<void> {
   await auth.signOut().catch(() => {});
 }
 
+type ApiClientError = Error & {
+  code?: string;
+  status?: number;
+  isBackendMissing?: boolean;
+};
+
+const ADMIN_EMAIL = 'vjpacheco@faifaculdade.com.br';
+const STATIC_CAPTCHA_ALPHABET = 'ACDEFHJKMNPRTWXY3479';
+const STATIC_CAPTCHA_COLORS = ['#312e81', '#4338ca', '#1e40af', '#6d28d9', '#0f172a'];
+const staticCaptchaStore = new Map<string, { expected: string; exp: number }>();
+
+function randomInt(min: number, maxExclusive: number): number {
+  const buf = new Uint32Array(1);
+  window.crypto.getRandomValues(buf);
+  return min + (buf[0] % (maxExclusive - min));
+}
+
+function createStaticCaptchaChallenge(): CaptchaChallenge {
+  const now = Date.now();
+  for (const [key, entry] of staticCaptchaStore.entries()) {
+    if (entry.exp < now) staticCaptchaStore.delete(key);
+  }
+
+  let code = '';
+  for (let i = 0; i < 5; i++) {
+    code += STATIC_CAPTCHA_ALPHABET[randomInt(0, STATIC_CAPTCHA_ALPHABET.length)];
+  }
+
+  const nonceBytes = new Uint8Array(12);
+  window.crypto.getRandomValues(nonceBytes);
+  const nonceHex = Array.from(nonceBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const captchaToken = `static.${nonceHex}`;
+  staticCaptchaStore.set(captchaToken, {
+    expected: code,
+    exp: now + 10 * 60 * 1000,
+  });
+
+  const chars = code.split('').map((char, index) => ({
+    char,
+    x: 22 + index * 34 + randomInt(-2, 3),
+    y: 34 + randomInt(-3, 4),
+    rotate: randomInt(-10, 11),
+    color: STATIC_CAPTCHA_COLORS[randomInt(0, STATIC_CAPTCHA_COLORS.length)],
+  }));
+
+  const lines = Array.from({ length: 3 }, () => ({
+    x1: randomInt(4, 30),
+    y1: randomInt(8, 44),
+    x2: randomInt(148, 176),
+    y2: randomInt(8, 44),
+    color: STATIC_CAPTCHA_COLORS[randomInt(0, STATIC_CAPTCHA_COLORS.length)],
+  }));
+
+  const dots = Array.from({ length: 12 }, () => ({
+    cx: randomInt(8, 172),
+    cy: randomInt(8, 44),
+    r: randomInt(1, 2),
+    color: STATIC_CAPTCHA_COLORS[randomInt(0, STATIC_CAPTCHA_COLORS.length)],
+  }));
+
+  return { captchaToken, chars, lines, dots };
+}
+
+function verifyStaticCaptchaChallenge(captchaInput: string, captchaToken: string): void {
+  const entry = staticCaptchaStore.get(captchaToken);
+  if (!entry || Date.now() > entry.exp) {
+    staticCaptchaStore.delete(captchaToken);
+    throw new Error('CAPTCHA expirado. Atualize o código e tente novamente.');
+  }
+  const normalized = captchaInput.trim().toUpperCase().replace(/\s+/g, '');
+  if (normalized.length !== 5 || normalized !== entry.expected) {
+    throw new Error('Código CAPTCHA incorreto. Tente novamente.');
+  }
+  staticCaptchaStore.delete(captchaToken);
+}
+
+function firebaseUserToPublicUser(fbUser: User, explicitUsername?: string): PublicUser {
+  const email = (fbUser.email || '').toLowerCase();
+  const isAdmin = email === ADMIN_EMAIL;
+  const fallbackUsername =
+    explicitUsername ||
+    fbUser.displayName ||
+    (email ? email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '') : 'usuario');
+
+  return {
+    id: fbUser.uid,
+    username: fallbackUsername || 'usuario',
+    email,
+    role: isAdmin ? 'admin' : 'user',
+    isAdmin,
+    authProvider: fbUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'firebase',
+    googleEmail: fbUser.providerData?.[0]?.providerId === 'google.com' ? email : null,
+    spreadsheetId: null,
+    spreadsheetUrl: null,
+    createdAt: fbUser.metadata?.creationTime || new Date().toISOString(),
+    lastLoginAt: fbUser.metadata?.lastSignInTime || new Date().toISOString(),
+  };
+}
+
+function mapFirebaseAuthError(err: any, fallbackMsg: string): Error {
+  const code = err?.code || '';
+  if (code === 'auth/email-already-in-use') {
+    return new Error('Este e-mail já está cadastrado.');
+  }
+  if (code === 'auth/invalid-email') {
+    return new Error('Informe um endereço de e-mail válido.');
+  }
+  if (code === 'auth/weak-password') {
+    return new Error('A senha deve conter pelo menos 6 caracteres.');
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return new Error('E-mail ou senha inválidos.');
+  }
+  if (code === 'auth/too-many-requests') {
+    return new Error('Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.');
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return new Error(
+      'Login por e-mail/senha ainda não ativado no Firebase. Use "Sign in with Google" ou ative o provedor E-mail/Senha no Firebase.'
+    );
+  }
+  return new Error(err?.message || fallbackMsg);
+}
+
 async function apiRequest<T>(
   url: string,
   options: RequestInit = {},
@@ -168,15 +300,23 @@ async function apiRequest<T>(
     headers,
   });
 
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isAuthBridgeRedirect =
+    res.url.includes('__cookie_check') || res.url.includes('aistudio.google.com');
+
+  if (!isAuthBridgeRedirect && (res.status === 404 || res.status === 405 || contentType.includes('text/html'))) {
+    const err = new Error(`Servidor backend indisponível (HTTP ${res.status}).`) as ApiClientError;
+    err.status = res.status;
+    err.isBackendMissing = true;
+    throw err;
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (data?.code === 'GOOGLE_TOKEN_EXPIRED') {
       cachedAccessToken = null;
     }
-    const err = new Error(data?.error || `Erro HTTP ${res.status}`) as Error & {
-      code?: string;
-      status?: number;
-    };
+    const err = new Error(data?.error || `Erro HTTP ${res.status}`) as ApiClientError;
     err.code = data?.code;
     err.status = res.status;
     throw err;
@@ -186,7 +326,21 @@ async function apiRequest<T>(
 }
 
 export async function fetchSessionMe(): Promise<AuthSessionState> {
-  return apiRequest<AuthSessionState>('/api/auth/me', { method: 'GET' });
+  try {
+    return await apiRequest<AuthSessionState>('/api/auth/me', { method: 'GET' });
+  } catch (err: any) {
+    if (err?.isBackendMissing) {
+      await auth.authStateReady().catch(() => {});
+      const user = auth.currentUser ? firebaseUserToPublicUser(auth.currentUser) : null;
+      return {
+        user,
+        guestUsage: { used: 0, limit: 2 },
+        spreadsheet: { spreadsheetId: null, spreadsheetUrl: null },
+        captcha: user ? undefined : createStaticCaptchaChallenge(),
+      };
+    }
+    throw err;
+  }
 }
 
 function isValidCaptchaPayload(challenge: unknown): challenge is CaptchaChallenge {
@@ -247,16 +401,26 @@ export async function fetchCaptchaChallenge(): Promise<CaptchaChallenge> {
     },
   ];
 
+  let sawAuthBridgeRedirect = false;
+  let sawStaticMissing = false;
   let lastReason = 'Não foi possível carregar o CAPTCHA.';
 
   for (const attempt of attempts) {
     try {
       const res = await fetch(attempt.url, attempt.init);
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const isAuthBridgeRedirect =
+        res.url.includes('__cookie_check') || res.url.includes('aistudio.google.com');
 
-      if (res.redirected || contentType.includes('text/html')) {
+      if (isAuthBridgeRedirect) {
+        sawAuthBridgeRedirect = true;
         lastReason =
           'A sessão da página bloqueou a verificação automática. Se estiver em uma janela incorporada, abra o app em uma nova aba.';
+        continue;
+      }
+
+      if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
+        sawStaticMissing = true;
         continue;
       }
 
@@ -276,6 +440,11 @@ export async function fetchCaptchaChallenge(): Promise<CaptchaChallenge> {
     }
   }
 
+  // In static builds (e.g., GitHub Pages without Node/Express backend), API endpoints return 404/405/HTML.
+  if (sawStaticMissing && !sawAuthBridgeRedirect) {
+    return createStaticCaptchaChallenge();
+  }
+
   throw new Error(lastReason);
 }
 
@@ -288,21 +457,51 @@ export async function registerAccount(params: {
   googleToken?: string | null;
   spreadsheetId?: string | null;
 }): Promise<AuthActionResult> {
-  return apiRequest<AuthActionResult>(
-    '/api/auth/register',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        username: params.username,
-        email: params.email,
-        password: params.password,
-        captchaInput: params.captchaInput,
-        captchaToken: params.captchaToken,
-        spreadsheetId: params.spreadsheetId || undefined,
-      }),
-    },
-    params.googleToken
-  );
+  if (params.captchaToken.startsWith('static.')) {
+    verifyStaticCaptchaChallenge(params.captchaInput, params.captchaToken);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, params.email, params.password);
+      await updateProfile(cred.user, { displayName: params.username }).catch(() => {});
+      return {
+        user: firebaseUserToPublicUser(cred.user, params.username),
+        syncedToSheets: false,
+      };
+    } catch (fbErr: any) {
+      throw mapFirebaseAuthError(fbErr, 'Não foi possível concluir o cadastro.');
+    }
+  }
+
+  try {
+    return await apiRequest<AuthActionResult>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: params.username,
+          email: params.email,
+          password: params.password,
+          captchaInput: params.captchaInput,
+          captchaToken: params.captchaToken,
+          spreadsheetId: params.spreadsheetId || undefined,
+        }),
+      },
+      params.googleToken
+    );
+  } catch (err: any) {
+    if (err?.isBackendMissing) {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, params.email, params.password);
+        await updateProfile(cred.user, { displayName: params.username }).catch(() => {});
+        return {
+          user: firebaseUserToPublicUser(cred.user, params.username),
+          syncedToSheets: false,
+        };
+      } catch (fbErr: any) {
+        throw mapFirebaseAuthError(fbErr, 'Não foi possível concluir o cadastro.');
+      }
+    }
+    throw err;
+  }
 }
 
 export async function loginAccount(params: {
@@ -311,18 +510,37 @@ export async function loginAccount(params: {
   googleToken?: string | null;
   spreadsheetId?: string | null;
 }): Promise<AuthActionResult> {
-  return apiRequest<AuthActionResult>(
-    '/api/auth/login',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        identifier: params.identifier,
-        password: params.password,
-        spreadsheetId: params.spreadsheetId || undefined,
-      }),
-    },
-    params.googleToken
-  );
+  try {
+    return await apiRequest<AuthActionResult>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: params.identifier,
+          password: params.password,
+          spreadsheetId: params.spreadsheetId || undefined,
+        }),
+      },
+      params.googleToken
+    );
+  } catch (err: any) {
+    if (err?.isBackendMissing) {
+      const trimmed = params.identifier.trim().toLowerCase();
+      if (!trimmed.includes('@')) {
+        throw new Error('No modo estático, informe o e-mail cadastrado para entrar.');
+      }
+      try {
+        const cred = await signInWithEmailAndPassword(auth, trimmed, params.password);
+        return {
+          user: firebaseUserToPublicUser(cred.user),
+          syncedToSheets: false,
+        };
+      } catch (fbErr: any) {
+        throw mapFirebaseAuthError(fbErr, 'E-mail ou senha inválidos.');
+      }
+    }
+    throw err;
+  }
 }
 
 export async function loginWithGoogleAccount(params: {
@@ -330,17 +548,31 @@ export async function loginWithGoogleAccount(params: {
   captchaInput?: string;
   captchaToken?: string;
 }): Promise<AuthActionResult> {
-  return apiRequest<AuthActionResult>(
-    '/api/auth/google-signin',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        captchaInput: params.captchaInput,
-        captchaToken: params.captchaToken,
-      }),
-    },
-    params.googleToken
-  );
+  if (params.captchaToken?.startsWith('static.') && params.captchaInput) {
+    verifyStaticCaptchaChallenge(params.captchaInput, params.captchaToken);
+  }
+
+  try {
+    return await apiRequest<AuthActionResult>(
+      '/api/auth/google-signin',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          captchaInput: params.captchaInput,
+          captchaToken: params.captchaToken,
+        }),
+      },
+      params.googleToken
+    );
+  } catch (err: any) {
+    if (err?.isBackendMissing && auth.currentUser) {
+      return {
+        user: firebaseUserToPublicUser(auth.currentUser),
+        syncedToSheets: false,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function syncSessionToGoogleSheets(googleToken: string): Promise<AuthActionResult> {
@@ -355,10 +587,16 @@ export async function syncSessionToGoogleSheets(googleToken: string): Promise<Au
 }
 
 export async function logoutAccount(): Promise<void> {
-  await apiRequest<{ ok: boolean }>('/api/auth/logout', {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
+  try {
+    await apiRequest<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  } catch (err: any) {
+    if (!err?.isBackendMissing) {
+      throw err;
+    }
+  }
   await signOutGoogleWorkspace();
 }
 
@@ -455,26 +693,53 @@ export async function resetPasswordWithGoogle(params: {
   newPassword: string;
   googleToken: string;
 }): Promise<AuthActionResult> {
-  return apiRequest<AuthActionResult>(
-    '/api/auth/reset-password-google',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        identifier: params.identifier,
-        newPassword: params.newPassword,
-      }),
-    },
-    params.googleToken
-  );
+  try {
+    return await apiRequest<AuthActionResult>(
+      '/api/auth/reset-password-google',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier: params.identifier,
+          newPassword: params.newPassword,
+        }),
+      },
+      params.googleToken
+    );
+  } catch (err: any) {
+    if (err?.isBackendMissing) {
+      const trimmed = params.identifier.trim().toLowerCase();
+      if (!trimmed.includes('@')) {
+        throw new Error('No modo estático, informe seu e-mail para redefinir a senha.');
+      }
+      await sendPasswordResetEmail(auth, trimmed);
+      throw new Error('Enviamos um link de redefinição de senha para o seu e-mail!');
+    }
+    throw err;
+  }
 }
 
 export async function requestPasswordResetCode(params: {
   identifier: string;
 }): Promise<{ ok: boolean; message: string }> {
-  return apiRequest('/api/auth/forgot-password/request', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  try {
+    return await apiRequest('/api/auth/forgot-password/request', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  } catch (err: any) {
+    if (err?.isBackendMissing) {
+      const trimmed = params.identifier.trim().toLowerCase();
+      if (!trimmed.includes('@')) {
+        throw new Error('No modo estático, informe o e-mail cadastrado para receber o link de redefinição.');
+      }
+      await sendPasswordResetEmail(auth, trimmed);
+      return {
+        ok: true,
+        message: 'Enviamos um link de redefinição de senha para o seu e-mail!',
+      };
+    }
+    throw err;
+  }
 }
 
 export async function confirmPasswordResetWithCode(params: {
